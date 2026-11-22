@@ -9,6 +9,7 @@
     "dev": "KILO_CLIENT=cli bun run --cwd packages/opencode --conditions=node src/index.ts",
     "dev:stats": "bun sst shell --stage=production -- bun run --cwd packages/stats/app dev",
     "dev:storybook": "bun --cwd packages/storybook storybook",
+    "storybook": "bun run --cwd packages/kilo-vscode storybook --port 6008 --no-version-updates",
     "lint": "oxlint",
     "check:architecture": "bun run script/check-architecture.ts",
     "check:duplication": "bun run script/check-kilocode-duplication.ts",

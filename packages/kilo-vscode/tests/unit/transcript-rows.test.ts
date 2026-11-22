@@ -213,6 +213,25 @@ describe("transcriptRows", () => {
     expect(disclosedRows(next, new Set(["session:u1"]))).toEqual(next)
   })
 
+  it("groups a final answer from any provider namespace when its start time is absent", () => {
+    const turns = messageTurns([
+      user("u1", { time: { created: 1_000 } }),
+      assistant("a1", "u1", { finish: "tool-calls", time: { created: 1_100, completed: 4_000 } }),
+      assistant("a2", "u1", { time: { created: 4_100 } }),
+    ])
+    const answer: Part = {
+      ...part("answer", "a2"),
+      metadata: { gateway: { phase: "final_answer" } },
+    }
+    const rows = transcriptRows(turns, lookup({ a1: [tool("read", "a1")], a2: [answer] }), {
+      live: new Set(["u1"]),
+    })
+
+    expect(rows.find((row) => row.type === "work")).toMatchObject({ timing: { durationMs: 3_100 } })
+    expect(disclosedRows(rows, new Set()).map((row) => row.type)).toEqual(["work", "assistant"])
+    expect(rows.at(-1)).toMatchObject({ process: false, parts: [answer] })
+  })
+
   it("keeps streaming commentary visible and does not mistake it for a final answer", () => {
     const turns = messageTurns([user("u1"), assistant("a1", "u1")])
     for (const phase of ["commentary", undefined]) {

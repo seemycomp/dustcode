@@ -36,6 +36,7 @@ import { useLanguage } from "../../context/language"
 import { useSession } from "../../context/session"
 import { useVSCode } from "../../context/vscode"
 import type { SessionBoard, SessionBoardLoadedMessage } from "../../types/messages"
+import { useBackgroundAgents } from "./background-jobs"
 
 /** Posts shown in the dock panel. Older posts are in the full board. */
 const RECENT = 5
@@ -61,6 +62,8 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
   const vscode = useVSCode()
   const dialog = useDialog()
   const navigate = useBoardNavigation()
+  const agents = useBackgroundAgents()
+  const running = createMemo(() => agents().filter((agent) => agent.status === "running").length)
   const [open, setOpen] = createSignal(false)
   const [board, setBoard] = createSignal<SessionBoard>()
   const [error, setError] = createSignal<string>()
@@ -329,6 +332,7 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
           class="task-board"
           action={
             <div class="task-board-actions">
+              <BoardRunning count={running()} />
               <Show when={pending()}>
                 <span
                   role="status"
@@ -432,6 +436,7 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
     shown: () => allowed() && present(),
     unread: () => !!latest() && latest() !== seen(),
     messages: () => board()?.messages ?? [],
+    running,
     busy: () => !!pending(),
     load: () => request(),
     mark,
@@ -442,6 +447,23 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
 }
 
 export type SwarmBoardState = ReturnType<typeof useSwarmBoard>
+
+const BoardRunning: Component<{ count: number }> = (props) => {
+  const language = useLanguage()
+  const label = () =>
+    props.count === 1
+      ? language.t("task.backgroundAgents.running.one")
+      : language.t("task.backgroundAgents.running.many", { count: String(props.count) })
+  return (
+    <span data-slot="board-running" role="status" title={label()}>
+      <span class="sr-only">{label()}</span>
+      <span aria-hidden="true" data-slot="board-running-count">
+        <Icon name="brain" size="small" />
+        {props.count}
+      </span>
+    </span>
+  )
+}
 
 /** The dock button: the latest posts in a small panel, with a way to the full board. */
 export const SwarmBoardButton: Component<{ state: SwarmBoardState; rule?: boolean; active: boolean }> = (props) => {
@@ -515,6 +537,7 @@ export const SwarmBoardButton: Component<{ state: SwarmBoardState; rule?: boolea
           <div data-slot="board-panel-header">
             <span data-slot="board-panel-title">{language.t("task.swarm.title")}</span>
             <span data-slot="board-panel-actions">
+              <BoardRunning count={props.state.running()} />
               <Tooltip value={language.t("task.swarm.refresh")} placement="top">
                 <IconButton
                   icon="refresh"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { handleWakeupMessage, wakeups } from "../../webview-ui/src/context/session-wakeup"
+import { handleWakeupMessage, scheduledSince, wakeups } from "../../webview-ui/src/context/session-wakeup"
 import type { ExtensionMessage } from "../../webview-ui/src/types/messages"
 
 function send(message: Record<string, unknown>): boolean {
@@ -11,17 +11,22 @@ describe("wakeup store", () => {
     send({ type: "sessionWakeup", sessionID: "track-1", pending: 2 })
     send({ type: "sessionWakeup", sessionID: "track-2", pending: 1 })
 
-    expect(wakeups()["track-1"]).toBe(2)
-    expect(wakeups()["track-2"]).toBe(1)
+    expect(wakeups()["track-1"]?.pending).toBe(2)
+    expect(wakeups()["track-2"]?.pending).toBe(1)
+
+    const since = scheduledSince("track-1")
+    expect(since).toEqual(expect.any(Number))
+    send({ type: "sessionWakeup", sessionID: "track-1", pending: 1 })
+    expect(scheduledSince("track-1")).toBe(since)
   })
 
   it("clears the state when a wakeup is unscheduled", () => {
     send({ type: "sessionWakeup", sessionID: "clear-1", pending: 3 })
-    expect(wakeups()["clear-1"]).toBe(3)
+    expect(wakeups()["clear-1"]?.pending).toBe(3)
 
     expect(send({ type: "sessionWakeup", sessionID: "clear-1", pending: 0 })).toBe(true)
 
-    expect(wakeups()["clear-1"]).toBeUndefined()
+    expect(scheduledSince("clear-1")).toBeUndefined()
   })
 
   it("clears the state when the session is deleted", () => {

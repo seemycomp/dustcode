@@ -25,6 +25,7 @@ export interface PermissionContext {
   readonly trackedSessionIds: Set<string>
   readonly sessionDirectories: ReadonlyMap<string, string>
   readonly extraDirectories?: () => string[]
+  autoApprove?: (permission: RecoverablePermission, directory: string) => Promise<boolean>
   postMessage(msg: unknown): void
   getWorkspaceDirectory(sessionId?: string): string
   recordPermissionDirectory(requestID: string, directory: string, sessionID?: string): void
@@ -66,6 +67,7 @@ export async function replyOnce(
     })
     return true
   } catch (error) {
+    if (isNotFoundError(error)) return true
     if (!(error instanceof Error && error.message === CANCELLED)) {
       console.error("[Dustcode] permission-handler: failed to reply once:", error)
     }
@@ -84,6 +86,32 @@ export function recoverablePermissions(
     seen.add(perm.id)
     if (claimed(perm.id)) return false
     return tracked.has(perm.sessionID)
+  })
+}
+
+/** Share the automatic approval gate between live events and recovered requests. */
+export async function sendPermissionRequest(ctx: PermissionContext, perm: RecoverablePermission, dir: string) {
+  if (ctx.isPermissionResponseClaimed?.(perm.id)) return
+  ctx.recordPermissionDirectory(perm.id, dir, perm.sessionID)
+  if (ctx.autoApprove) {
+    const handled = await ctx.autoApprove(perm, dir).catch((error: unknown) => {
+      console.error("[Dustcode] permission-handler: automatic approval failed:", error)
+      return false
+    })
+    if (handled || ctx.getPermissionDirectory(perm.id) !== dir || ctx.isPermissionResponseClaimed?.(perm.id)) return
+  }
+  ctx.postMessage({
+    type: "permissionRequest",
+    permission: {
+      id: perm.id,
+      sessionID: perm.sessionID,
+      toolName: perm.permission,
+      patterns: perm.patterns,
+      always: perm.always,
+      args: perm.metadata,
+      message: `Permission required: ${perm.permission}`,
+      tool: perm.tool,
+    },
   })
 }
 
@@ -183,7 +211,7 @@ export async function fetchAndSendPendingPermissions(ctx: PermissionContext): Pr
   try {
     const dirs = recoveryDirs(ctx.getWorkspaceDirectory(), ctx.sessionDirectories, ctx.extraDirectories?.() ?? [])
 
-    for (;;) {
+    recovery: for (;;) {
       const revision = ctx.getPermissionRevision()
       const seen = new Set<string>()
       const valid = new Set<string>()
@@ -210,21 +238,10 @@ export async function fetchAndSendPendingPermissions(ctx: PermissionContext): Pr
       }
       if (ctx.getPermissionRevision() !== revision) continue
       for (const { perm, dir } of pending) {
-        ctx.recordPermissionDirectory(perm.id, dir, perm.sessionID)
-        ctx.postMessage({
-          type: "permissionRequest",
-          permission: {
-            id: perm.id,
-            sessionID: perm.sessionID,
-            toolName: perm.permission,
-            patterns: perm.patterns,
-            always: perm.always,
-            args: perm.metadata,
-            message: `Permission required: ${perm.permission}`,
-            tool: perm.tool,
-          },
-        })
+        if (ctx.getPermissionRevision() !== revision) continue recovery
+        await sendPermissionRequest(ctx, perm, dir)
       }
+      if (ctx.getPermissionRevision() !== revision) continue
       ctx.prunePermissionDirectories(seen, valid)
       return
     }

@@ -1,11 +1,16 @@
 import { createSignal } from "solid-js"
 import type { ExtensionMessage } from "../types/messages"
 
-const [wakeups, setWakeups] = createSignal<Record<string, number>>({})
+type Wakeup = { pending: number; since: number }
+const [wakeups, setWakeups] = createSignal<Record<string, Wakeup>>({})
 
 export { wakeups }
 
-function remove(map: Record<string, number>, sessionID: string) {
+export function scheduledSince(id: string | undefined) {
+  return id ? wakeups()[id]?.since : undefined
+}
+
+function remove(map: Record<string, Wakeup>, sessionID: string) {
   if (map[sessionID] === undefined) return map
   const next = { ...map }
   delete next[sessionID]
@@ -20,8 +25,9 @@ export function handleWakeupMessage(message: ExtensionMessage): boolean {
   if (message.type !== "sessionWakeup") return false
   setWakeups((prev) => {
     if (message.pending <= 0) return remove(prev, message.sessionID)
-    if (prev[message.sessionID] === message.pending) return prev
-    return { ...prev, [message.sessionID]: message.pending }
+    const prior = prev[message.sessionID]
+    if (prior?.pending === message.pending) return prev
+    return { ...prev, [message.sessionID]: { pending: message.pending, since: prior?.since ?? Date.now() } }
   })
   return true
 }

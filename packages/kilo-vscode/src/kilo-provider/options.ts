@@ -79,6 +79,7 @@ export type KiloProviderOptions = {
   nativeSessionTab?: { sessionID?: string; restore: boolean; context?: string; unavailable?: boolean }
   nativeSessionContext?: (sessionID: string, directory: string) => string
   nativeSessionScope?: NativeSessionScope
+  persistSession?: (id: string, directory: string) => Promise<void>
   openSessionInTab?: (sessionID: string) => Promise<void>
   /** Project-aware settings used by the standalone Agent Manager settings tab. */
   agentManagerSettings?: AgentManagerSettingsHandler

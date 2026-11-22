@@ -739,6 +739,16 @@
   text-transform: uppercase;
 }
 
+[data-slot="board-running-count"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 4px;
+  color: var(--text-weak);
+  font-size: var(--kilo-font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Recent posts only, so each body stays short. The full board shows all. */
 [data-slot="board-panel-list"][data-component="board-messages"] {
   gap: 10px;

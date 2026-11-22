@@ -80,15 +80,20 @@ function context() {
 }
 
 function connection(client: KiloClient | null, dirs = new Map<string, string>()) {
+  const listeners = new Set<(state: string) => void>()
   const svc = {
     getClient: () => {
       if (!client) throw new Error("not connected")
       return client
     },
     getPermissionDirectory: (id: string) => dirs.get(id),
+    onStateChange: (listener: (state: string) => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
   } as unknown as KiloConnectionService
 
-  return { svc }
+  return { svc, state: (value: string) => listeners.forEach((listener) => listener(value)) }
 }
 
 function client(opts: {
@@ -114,6 +119,115 @@ function asked(id: string, sessionID = "ses_1") {
 }
 
 describe("registerToggleAutoApprove", () => {
+  it.each(["reconnect", "configuration"])(
+    "drains pending requests after %s enables automatic approval",
+    async (trigger) => {
+      const env = config(trigger === "reconnect")
+      const replied = Promise.withResolvers<void>()
+      const replies: unknown[] = []
+      const conn = connection(
+        client({
+          list: async () => ({ data: [{ id: "perm_pending" }] }),
+          reply: async (args) => {
+            replies.push(args)
+            replied.resolve()
+          },
+        }),
+      )
+      registerToggleAutoApprove(
+        context(),
+        conn.svc,
+        () => "/workspace",
+        () => ["/workspace"],
+      )
+
+      if (trigger === "reconnect") conn.state("connected")
+      if (trigger === "configuration") {
+        env.active = true
+        env.emit()
+      }
+      await replied.promise
+
+      expect(replies).toEqual([{ requestID: "perm_pending", directory: "/workspace", reply: "once" }])
+    },
+  )
+
+  it("shares an automatic reply between live events and permission recovery", async () => {
+    config(true)
+    const gate = Promise.withResolvers<void>()
+    const replies: unknown[] = []
+    const conn = connection(
+      client({
+        reply: async (args) => {
+          replies.push(args)
+          await gate.promise
+        },
+      }),
+    )
+    const ctrl = registerToggleAutoApprove(
+      context(),
+      conn.svc,
+      () => "/workspace",
+      () => ["/workspace"],
+    )
+
+    const first = ctrl.approve(asked("perm_1"))
+    const second = ctrl.approve(asked("perm_1"))
+    gate.resolve()
+
+    expect(await Promise.all([first, second])).toEqual([true, true])
+    expect(replies).toHaveLength(1)
+  })
+
+  it.each(["sandboxEscalation", "skillShell"])(
+    "keeps %s requests manual in live events and pending drains",
+    async (key) => {
+      config(false)
+      const replies: unknown[] = []
+      const perm = { ...asked("perm_manual").properties, metadata: { [key]: true } }
+      const conn = connection(
+        client({
+          list: async () => ({ data: [perm] }),
+          reply: async (args) => replies.push(args),
+        }),
+      )
+      const ctrl = registerToggleAutoApprove(
+        context(),
+        conn.svc,
+        () => "/workspace",
+        () => ["/workspace"],
+      )
+
+      await ctrl.toggle()
+      expect(await ctrl.approve({ type: "permission.asked", properties: perm })).toBe(false)
+      expect(replies).toEqual([])
+    },
+  )
+
+  it("cancels live approval retries when automatic approval is disabled", async () => {
+    const env = config(true)
+    const replies: unknown[] = []
+    const conn = connection(
+      client({
+        reply: async (args) => {
+          replies.push(args)
+          env.active = false
+          env.emit()
+          throw new TypeError("terminated")
+        },
+      }),
+    )
+    const ctrl = registerToggleAutoApprove(
+      context(),
+      conn.svc,
+      () => "/workspace",
+      () => ["/workspace"],
+    )
+
+    expect(await ctrl.approve(asked("perm_retry"))).toBe(false)
+    expect(replies).toHaveLength(1)
+  })
+
   it("restores persisted state, follows config changes, and persists toggles to the closest configured scope", async () => {
     const env = config(true, { workspaceValue: false })
     const replies: unknown[] = []

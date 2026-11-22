@@ -144,6 +144,7 @@ import {
 import {
   handlePermissionResponse,
   fetchAndSendPendingPermissions,
+  sendPermissionRequest,
   type PermissionContext,
 } from "./kilo-provider/handlers/permission-handler"
 import {
@@ -180,6 +181,8 @@ import type { StoredProviderKey } from "./provider-actions"
 import { createCatalogRetry } from "./kilo-provider/catalog-retry"
 import { AnacondaDesktopBridge } from "./anaconda-desktop/bridge"
 import { fetchOpenAIModels, FetchModelsError } from "./shared/fetch-models"
+import { probeCustomProvider } from "./shared/custom-provider-probe"
+import { isCustomProviderPackage } from "./shared/provider-model"
 import type { Agent } from "@kilocode/sdk/v2/client"
 import { configFeatures, serverFeatures } from "./features"
 import { fetchSnapshot } from "./kilo-provider/config-snapshot"
@@ -532,6 +535,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private loadMessagesAbort: AbortController | null = null // Current load request cancellation.
   private lastReconciledAt = new Map<string, number>() // Per-session focus-mode reconcile timestamp.
   private pendingSessionRefresh = false // Refresh requested before the client is ready.
+  private listing?: { key: string; revision: number }
   private readonly streams = new SessionStreamScheduler((msg) => this.postMessage(msg))
   private readonly inputs = new ToolInputStream((msg) => this.streams.push(msg))
   private readonly visibleTaskStreams = new VisibleTaskStreams((id, visible) => this.streams.setVisible(id, visible))
@@ -579,6 +583,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private panel: vscode.WebviewPanel | undefined
   private latch: ReturnType<typeof watchRestore> | undefined
   private autoApproveBridge: ReturnType<typeof createAutoApproveBridge> | null = null
+  private autoApprove: PermissionContext["autoApprove"]
   private readonly marketplace = new MarketplaceService()
 
   /** Workspace folders plus any session directories recently asked about. */
@@ -667,6 +672,8 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   }
 
   setAutoApproveController(ctrl: Parameters<typeof createAutoApproveBridge>[0]): void {
+    this.autoApprove = (permission, directory) =>
+      ctrl.approve({ type: "permission.asked", properties: permission }, directory)
     this.autoApproveBridge?.dispose()
     this.autoApproveBridge = createAutoApproveBridge(ctrl, (msg) => this.postMessage(msg), this.onBeforeMessage)
     this.onBeforeMessage = (msg) => this.autoApproveBridge!.handle(msg)
@@ -955,16 +962,16 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
     // Always attempt to fetch+push profile when connected.
     // Profile returns 401 when user isn't logged into Kilo Gateway — that's expected.
-    // Use fire-and-forget (no throwOnError) to match old getProfile() which returned null on error.
+    // Account/network latency must not hold up restoring local chat state.
     if (this.connectionState === "connected" && this.client) {
-      console.log("[Dustcode] KiloProvider: 👤 syncWebviewState fetching profile...")
-      const profileResult = await retry(() => this.client!.kilo.profile())
-      const profileData = profileResult.data ?? null
-      console.log("[Dustcode] KiloProvider: 👤 syncWebviewState profile:", profileData ? "received" : "null")
-      this.postMessage({
-        type: "profileData",
-        data: profileData,
-      })
+      const client = this.client
+      const generation = this.connectionGeneration
+      void retry(() => client.kilo.profile())
+        .then((result) => {
+          if (this.disposed || client !== this.client || generation !== this.connectionGeneration) return
+          this.postMessage({ type: "profileData", data: result.data ?? null })
+        })
+        .catch((error: unknown) => console.warn("[Dustcode] Failed to fetch account profile:", error))
 
       if (this.currentSession) {
         this.refreshSessionDetails(this.currentSession.id, this.getWorkspaceDirectory(this.currentSession.id))
@@ -1450,6 +1457,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         return
       }
       if (this.handleEditorOpenMessage(message)) return
+      if (this.handleCustomProviderMessage(message)) return
       if (await this.handleMcpMessage(message)) return
       if (await this.handleAgentManagerSettingsMessage(message)) return
       if (await this.handleAutoCleanupMessage(message)) return
@@ -1651,11 +1659,6 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
             refresh: () => this.fetchAndSendProviders(),
             error: getErrorMessage,
           })
-          break
-        case "fetchCustomProviderModels":
-          this.handleFetchCustomProviderModels(message).catch((e) =>
-            console.error("[Dustcode] fetchCustomProviderModels failed:", e),
-          )
           break
         case "compact":
           await this.handleCompact(message.sessionID, message.providerID, message.modelID)
@@ -2422,12 +2425,6 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           // sequential await chain doesn't prevent warnings from being shown
           void this.checkConfigWarnings("state")
           try {
-            // Profile fetch is best-effort — returns 401 when user isn't logged into gateway.
-            const sdkClient = this.client
-            if (sdkClient) {
-              const profileResult = await sdkClient.kilo.profile()
-              this.postMessage({ type: "profileData", data: profileResult.data ?? null })
-            }
             await this.syncWebviewState("sse-connected")
             await this.flushPendingSessionRefresh("sse-connected")
             this.recoverPendingPrompts()
@@ -2571,6 +2568,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       }
       try {
         this.opts.nativeSessionScope?.register(session.id)
+        await this.opts.persistSession?.(session.id, workspaceDir)
       } catch (err) {
         await client.session.delete({ sessionID: session.id, directory: workspaceDir }, { throwOnError: true })
         throw err
@@ -2604,29 +2602,30 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     sessionID: string,
     dir: string,
     signal?: AbortSignal,
+    initial?: Session,
   ): Promise<Session | undefined> {
     if (!this.client) return
     void this.refreshGitStatus(this.sessionGitDirectories.get(sessionID) ?? dir, sessionID)
     const revision = this.revisions.get(sessionID)
     const refresh = (this.refreshes.get(sessionID) ?? 0) + 1
     this.refreshes.set(sessionID, refresh)
-    const details = this.client.session
-      .get({ sessionID, directory: dir })
-      .then((r) => {
-        if (!r.data || signal?.aborted || this.contextSessionID !== sessionID) return
-        if (this.refreshes.get(sessionID) !== refresh) {
-          if (this.revisions.get(sessionID) !== revision) this.refreshSessionDetails(sessionID, dir, signal)
-          return
-        }
-        if (this.revisions.get(sessionID) !== revision) {
-          this.refreshSessionDetails(sessionID, dir, signal)
-          return
-        }
-        this.setCurrentSession(r.data)
-        this.contextSessionID = r.data.id
-        this.postMessage({ type: "sessionUpdated", session: this.sessionToWebview(r.data) })
-        return r.data
-      })
+    const details = (
+      initial ? Promise.resolve({ data: initial }) : this.client.session.get({ sessionID, directory: dir })
+    ).then((r) => {
+      if (!r.data || signal?.aborted || this.contextSessionID !== sessionID) return
+      if (this.refreshes.get(sessionID) !== refresh) {
+        if (this.revisions.get(sessionID) !== revision) this.refreshSessionDetails(sessionID, dir, signal)
+        return
+      }
+      if (this.revisions.get(sessionID) !== revision) {
+        this.refreshSessionDetails(sessionID, dir, signal)
+        return
+      }
+      this.setCurrentSession(r.data)
+      this.contextSessionID = r.data.id
+      this.postMessage({ type: "sessionUpdated", session: this.sessionToWebview(r.data) })
+      return r.data
+    })
       .catch((e: unknown) => {
         console.warn("[Dustcode] KiloProvider: getSession failed (non-critical):", e)
         return undefined
@@ -2725,6 +2724,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     }
     const revision = this.revisions.get(sessionID)
     const since = mode === "reconcile" ? Date.now() : undefined
+    let session: Session | undefined
     try {
       if (this.opts.nativeSessionTab && abort) {
         if (!(await nativeContextAvailable(this.opts.nativeSessionTab, sessionID, dir))) {
@@ -2732,7 +2732,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
             "This conversation's saved working directory is unavailable. Reopen it from its original workspace or start a new task.",
           )
         }
-        const session = await this.getSessionInfo(sessionID)
+        session = await this.getSessionInfo(sessionID)
         if (abort.signal.aborted || this.disposed || this.contextSessionID !== sessionID) return
         if (!session)
           throw new Error(
@@ -2742,7 +2742,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         this.rememberSession(sessionID, dir)
         this.setCurrentSession(session)
       }
-      const details = abort ? this.refreshSessionDetails(sessionID, dir, abort.signal) : undefined
+      const details = abort ? this.refreshSessionDetails(sessionID, dir, abort.signal, session) : undefined
       const page = await fetchMessagePage(this.client, {
         sessionID,
         workspaceDir: dir,
@@ -2958,10 +2958,13 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
    * Handle loading all sessions.
    */
   private async handleLoadSessions(more = false): Promise<void> {
-    const revision = ++this.sessionRefreshRevision
     const scope = this.opts.projectQualifier?.()?.projectId
+    const key = JSON.stringify([scope, this.getWorkspaceDirectory(), this.connectionGeneration])
+    if (!more && this.listing?.key === key && this.listing.revision === this.sessionRefreshRevision) return
+    const revision = ++this.sessionRefreshRevision
     if (!more && scope !== undefined) this.projectID = undefined
     const ctx = this.getSessionRefreshContext(revision)
+    if (!more) this.listing = { key, revision }
     try {
       if (more) {
         await loadMoreSessionsUtil(ctx)
@@ -2977,8 +2980,10 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           message: getErrorMessage(error) || "Failed to load sessions",
         })
       }
+    } finally {
+      if (revision === this.sessionRefreshRevision) this.pendingSessionRefresh = ctx.pendingSessionRefresh
+      if (!more && this.listing?.revision === revision) this.listing = undefined
     }
-    this.pendingSessionRefresh = ctx.pendingSessionRefresh
   }
 
   private async handleContextRequest(message: ContextRequestMessage): Promise<void> {
@@ -3357,6 +3362,58 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     if (msg.type === "disconnectProvider") return disconnectProviderAction(ctx, rid, pid, this.cachedConfigMessage, set)
     if (msg.type === "saveCustomProvider" && config)
       return saveCustomProviderAction(ctx, rid, pid, config, key, keyChanged, this.cachedConfigMessage, set)
+  }
+
+  private handleCustomProviderMessage(msg: Record<string, unknown>): boolean {
+    if (msg.type === "testCustomProviderModel") {
+      void this.handleTestCustomProviderModel(msg)
+      return true
+    }
+    if (msg.type !== "fetchCustomProviderModels") return false
+    this.handleFetchCustomProviderModels(msg).catch((error) =>
+      console.error("[Dustcode] fetchCustomProviderModels failed:", error),
+    )
+    return true
+  }
+
+  private async handleTestCustomProviderModel(msg: Record<string, unknown>): Promise<void> {
+    const rid = typeof msg.requestId === "string" ? msg.requestId : ""
+    if (!rid) return
+    const reply = (result: import("./shared/custom-provider-probe").ProviderProbeResult) =>
+      this.postMessage({ type: "customProviderModelTested", requestId: rid, ...result })
+    try {
+      if (
+        !isCustomProviderPackage(msg.npm) ||
+        typeof msg.baseURL !== "string" ||
+        typeof msg.model !== "string" ||
+        !msg.model.trim()
+      ) {
+        throw new Error("Invalid provider test configuration")
+      }
+      const url = new URL(msg.baseURL)
+      if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Base URL must use HTTP or HTTPS")
+      const env = typeof msg.env === "string" ? msg.env : undefined
+      const key = env
+        ? process.env[env]
+        : typeof msg.apiKey === "string"
+          ? msg.apiKey
+          : resolveStoredKey(this.storedProviderKeys, msg.providerID, msg.baseURL)
+      if (env && !key) throw new Error(`Environment variable ${env} is not set`)
+      const result = await probeCustomProvider(
+        {
+          npm: msg.npm,
+          baseURL: msg.baseURL,
+          model: msg.model.trim(),
+          image: msg.image === true,
+          apiKey: key,
+          headers: msg.headers && typeof msg.headers === "object" ? (msg.headers as Record<string, string>) : undefined,
+        },
+        (request) => reply({ request }),
+      )
+      reply(result)
+    } catch (error) {
+      reply({ error: error instanceof Error ? error.message : "Provider API test failed" })
+    }
   }
 
   private async handleFetchCustomProviderModels(msg: Record<string, unknown>): Promise<void> {
@@ -4653,6 +4710,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         }
         try {
           this.opts.nativeSessionScope?.register(session.id)
+          await this.opts.persistSession?.(session.id, dir)
         } catch (err) {
           await client.session.delete({ sessionID: session.id, directory: dir }, { throwOnError: true })
           throw err
@@ -5497,6 +5555,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       trackedSessionIds: this.trackedSessionIds,
       sessionDirectories: this.sessionDirectories,
       extraDirectories: this.opts.nativeSessionScope ? undefined : this.opts.worktreeDirectories,
+      autoApprove: this.autoApprove,
       postMessage: (msg) => this.postMessage(msg),
       getWorkspaceDirectory: (sid) => this.getWorkspaceDirectory(sid),
       recordPermissionDirectory: (id, dir, sid) => this.connectionService.recordPermissionDirectory(id, dir, sid),
@@ -6145,6 +6204,16 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         this.client,
         (s) => this.getWorkspaceDirectory(s),
       )
+    }
+
+    if (event.type === "permission.asked") {
+      this.streams.flush(sessionID)
+      void sendPermissionRequest(
+        this.permissionCtx,
+        event.properties,
+        directory ?? this.getWorkspaceDirectory(event.properties.sessionID),
+      )
+      return
     }
 
     const msg = isLegacySyncEvent(event)

@@ -15,6 +15,7 @@ import { useVSCode } from "../../context/vscode"
 import { StatusText } from "./StatusText"
 import { tracksElapsed } from "./working-indicator-utils"
 import { active as activeTiming, running } from "../../context/session-timing"
+import { scheduledSince } from "../../context/session-wakeup"
 
 interface WorkingIndicatorProps {
   onScrollToBottom?: () => void
@@ -30,12 +31,21 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
   const [pending, setPending] = createSignal<string>()
   const [error, setError] = createSignal<string>()
   const goal = () => running(session.currentSession()?.goal, session.status(), session.closeReason())
+  const scheduled = () => {
+    if (session.status() !== "idle" || session.submitting()) return undefined
+    return scheduledSince(session.currentSessionID())
+  }
+
+  const clock = createMemo(() => {
+    const since = scheduled()
+    if (since !== undefined) return { active: 0, since }
+    const timing = session.busyTiming()
+    if (tracksElapsed(session.status(), session.submitting(), timing, goal())) return timing
+  })
 
   createEffect(() => {
-    const timing = session.busyTiming()
-    const status = session.status()
-
-    if (!tracksElapsed(status, session.submitting(), timing, goal())) {
+    const timing = clock()
+    if (!timing) {
       setElapsed(0)
       return
     }
@@ -113,6 +123,7 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
     const info = session.statusInfo()
     if (info.type === "retry") return info.message || language.t("session.status.retry")
     if (info.type === "offline") return info.message || language.t("session.status.offline")
+    if (scheduled() !== undefined) return language.t("session.tabs.switcher.scheduled")
     return session.statusText() ?? language.t("ui.sessionTurn.status.thinking")
   })
 
@@ -125,10 +136,6 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
   }
 
   const isRetrying = () => session.statusInfo().type === "retry"
-
-  // The counter's slot is reserved for exactly as long as the turn is timed, so a
-  // state that never counts (a retry with no start time) keeps the row compact.
-  const timing = () => tracksElapsed(session.status(), session.submitting(), session.busyTiming(), goal())
 
   const handleCancelRetry = () => {
     const sid = session.currentSessionID()
@@ -149,7 +156,7 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
         </Show>
         {/* Laid out for the whole turn and only faded until the first tick: mounting
             the counter a second in shifted the whole cluster sideways. */}
-        <Show when={timing()}>
+        <Show when={clock()}>
           <span class="working-elapsed" data-empty={elapsed() > 0 ? undefined : ""}>
             {formatElapsed()}
           </span>

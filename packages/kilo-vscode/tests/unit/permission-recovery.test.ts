@@ -5,6 +5,7 @@ import {
   recoverablePermissions,
   recoveryDirs,
   replyOnce,
+  sendPermissionRequest,
   type RecoverablePermission,
   type PermissionContext,
 } from "../../src/kilo-provider/handlers/permission-handler"
@@ -361,7 +362,7 @@ describe("replyOnce", () => {
     expect(calls).toBe(2)
   })
 
-  it("does not retry a decisive not-found reply", async () => {
+  it("treats an already resolved request as handled without retrying", async () => {
     let calls = 0
     const client = {
       permission: {
@@ -373,7 +374,7 @@ describe("replyOnce", () => {
     }
     const log = spyOn(console, "error").mockImplementation(() => {})
     try {
-      expect(await replyOnce(client as never, "p1", "/workspace")).toBe(false)
+      expect(await replyOnce(client as never, "p1", "/workspace")).toBe(true)
     } finally {
       log.mockRestore()
     }
@@ -433,6 +434,78 @@ describe("recoverablePermissions", () => {
 })
 
 describe("fetchAndSendPendingPermissions", () => {
+  it.each(["live", "recovery"])(
+    "auto-approves %s worktree permissions before showing an approval request",
+    async (source) => {
+      const dir = "/workspace/.kilo/worktrees/feature"
+      const { fake, messages, replies, permDirs } = ctx({
+        tracked: ["s1"],
+        dirs: new Map([["s1", dir]]),
+        permsPerDir: { [dir]: [pending("p1", "s1")] },
+      })
+      const gate = Promise.withResolvers<void>()
+      const started = Promise.withResolvers<void>()
+      const routed = {
+        ...fake,
+        autoApprove: async (perm: RecoverablePermission, directory: string) => {
+          expect(permDirs.get(perm.id)).toBe(directory)
+          started.resolve()
+          await gate.promise
+          return replyOnce(fake.client!, perm.id, directory)
+        },
+      }
+
+      const recovery =
+        source === "live"
+          ? sendPermissionRequest(routed, pending("p1", "s1"), dir)
+          : fetchAndSendPendingPermissions(routed)
+      await Promise.race([started.promise, recovery])
+      expect(messages).toEqual([])
+      gate.resolve()
+      await recovery
+
+      expect(replies).toEqual([{ requestID: "p1", directory: dir, reply: "once" }])
+      expect(messages).toEqual([])
+    },
+  )
+
+  it("keeps recovered permissions visible when automatic approval cannot handle them", async () => {
+    const { fake, messages } = ctx({
+      tracked: ["s1"],
+      permsPerDir: { "/workspace": [pending("p1", "s1")] },
+    })
+    const attempts: string[] = []
+    await fetchAndSendPendingPermissions({
+      ...fake,
+      autoApprove: async (perm: RecoverablePermission) => {
+        attempts.push(perm.id)
+        return false
+      },
+    } as PermissionContext)
+
+    expect(attempts).toEqual(["p1"])
+    expect(messages).toMatchObject([{ type: "permissionRequest", permission: { id: "p1" } }])
+  })
+
+  it("does not resurrect a permission resolved while automatic approval is in flight", async () => {
+    const perms = { "/workspace": [pending("p1", "s1")] }
+    const { fake, messages } = ctx({
+      tracked: ["s1"],
+      permsPerDir: perms,
+    })
+    const routed = {
+      ...fake,
+      autoApprove: async (perm: RecoverablePermission) => {
+        perms["/workspace"] = []
+        fake.clearPermissionDirectory(perm.id)
+        return false
+      },
+    }
+    await fetchAndSendPendingPermissions(routed)
+
+    expect(messages).toEqual([])
+  })
+
   it("does not replay a permission resolved while recovery was in flight", async () => {
     const { fake, sdk, messages, queries, permDirs } = ctx({ tracked: ["child"] })
     const snapshot = Promise.withResolvers<Awaited<ReturnType<typeof sdk.permission.list>>>()

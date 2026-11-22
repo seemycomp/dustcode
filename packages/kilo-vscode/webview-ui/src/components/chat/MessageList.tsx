@@ -36,6 +36,7 @@ import { TurnOutcome } from "../shared/TurnOutcome"
 import { WorkingIndicator } from "../shared/WorkingIndicator"
 import { showsWorking } from "../shared/working-indicator-utils"
 import { running } from "../../context/session-timing"
+import { scheduledSince } from "../../context/session-wakeup"
 import { QuestionDock } from "./QuestionDock"
 import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
 import { SuggestBar } from "./SuggestBar"
@@ -133,6 +134,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
       session.submitting(),
       !!props.blocked,
       running(session.currentSession()?.goal, session.status(), session.closeReason()),
+      scheduledSince(session.currentSessionID()) !== undefined,
     )
 
   const autoScroll = createAutoScroll({

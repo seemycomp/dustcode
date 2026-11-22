@@ -8,6 +8,7 @@ import { KiloProvider } from "../../src/KiloProvider"
 import { VscodeHost } from "../../src/agent-manager/vscode-host"
 import { ProjectContexts } from "../../src/agent-manager/project/contexts"
 import { ProjectRouteService } from "../../src/agent-manager/project/route"
+import { WorktreeStateManager } from "../../src/agent-manager/WorktreeStateManager"
 import { resolveNativeDraft } from "../../src/agent-manager/project/native"
 import { handleProjectMessage, type ProjectMessageDeps } from "../../src/agent-manager/project/messages"
 import {
@@ -237,6 +238,48 @@ it("creates scoped native panels before backend connection or session creation, 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+it.each(["handleCreateSession", "resolveSession"])(
+  "persists an unscoped tab's New Task in Local before completing %s",
+  async (method) => {
+    const root = mkdtempSync(join(tmpdir(), "native-local-"))
+    const state = new WorktreeStateManager(root, () => {})
+    const provider = new KiloProvider(
+      {} as never,
+      {
+        sandboxPreference: { wait: async () => {}, explicit: () => false, onChange: () => () => {} },
+        getClient: () => ({
+          session: {
+            create: async () => ({ data: { id: "new-task", directory: root, time: { created: 1, updated: 1 } } }),
+          },
+        }),
+        unregisterVisible: () => {},
+        unregisterAttached: () => {},
+      } as never,
+      undefined,
+      {
+        nativeSessionTab: { restore: false },
+        disableViewedRegistration: true,
+        rootDirectory: () => root,
+        persistSession: async (id, directory) => {
+          expect(directory).toBe(root)
+          state.addSession(id, null)
+          await state.flush()
+        },
+      },
+    )
+    try {
+      await (provider as unknown as Record<string, () => Promise<unknown>>)[method]!()
+      const restored = new WorktreeStateManager(root, () => {})
+      await restored.load()
+      expect(restored.getSessions()).toEqual([expect.objectContaining({ id: "new-task", worktreeId: null })])
+    } finally {
+      provider.dispose()
+      await state.flush()
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
 
 it.each(["disposed", "placement"])(
   "cleans lazy native creations when %s changes during backend creation",

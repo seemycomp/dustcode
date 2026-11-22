@@ -15,7 +15,7 @@ export type DirectoryResolver = (sessionId?: string) => string
  * (workspace root + all registered worktree paths).
  */
 export type AllDirectories = () => string[]
-type Asked = Extract<Event, { type: "permission.asked" }>
+type Asked = Pick<Extract<Event, { type: "permission.asked" }>, "type" | "properties">
 
 export interface AutoApproveController {
   active(): boolean
@@ -44,6 +44,20 @@ export function registerToggleAutoApprove(
   // Bumped on disable to invalidate in-flight enable drains
   let generation = 0
   const listeners = new Set<(active: boolean) => void>()
+  const pending = new Map<string, Promise<boolean>>()
+
+  const answer = (id: string, dir: string, snapshot = generation) => {
+    const key = JSON.stringify([dir, id, snapshot])
+    const existing = pending.get(key)
+    if (existing) return existing
+    const client = tryGetClient(connectionService)
+    if (!client) return Promise.resolve(false)
+    const result = replyOnce(client, id, dir, () => active && generation === snapshot).finally(() =>
+      pending.delete(key),
+    )
+    pending.set(key, result)
+    return result
+  }
 
   const notify = () => {
     for (const listener of listeners) listener(active)
@@ -56,44 +70,42 @@ export function registerToggleAutoApprove(
     await vscode.workspace.getConfiguration(CONFIG).update(KEY, active, target())
   }
 
-  const toggle = async () => {
-    await setActive(!active)
+  const drain = async () => {
+    if (!active) return
     const snapshot = generation
-
-    if (!active) {
-      vscode.window.showInformationMessage("Auto-approve disabled")
-      return active
-    }
-
-    vscode.window.showInformationMessage("Auto-approve enabled. Sandbox escalation prompts are excluded.")
-    // Drain any already-pending permission requests across all tracked directories
     const client = tryGetClient(connectionService)
-    if (!client) return active
-    for (const dir of directories()) {
+    if (!client) return
+    for (const dir of new Set(directories())) {
       if (generation !== snapshot) break
       try {
         const { data: pending } = await retry(() => client.permission.list({ directory: dir }, { throwOnError: true }))
         for (const req of pending) {
           if (generation !== snapshot) break
-          if (req.metadata?.["sandboxEscalation"] === true) continue
-          await replyOnce(client, req.id, dir, () => generation === snapshot)
+          if (req.metadata?.["sandboxEscalation"] === true || req.metadata?.["skillShell"] === true) continue
+          await answer(req.id, dir, snapshot)
         }
       } catch (err) {
         console.error("[Dustcode] toggleAutoApprove: failed to list pending permissions:", err)
       }
     }
+  }
 
+  const toggle = async () => {
+    await setActive(!active)
+    vscode.window.showInformationMessage(
+      active ? "Auto-approve enabled. Sandbox escalation prompts are excluded." : "Auto-approve disabled",
+    )
+    await drain()
     return active
   }
 
   const approve = async (event: Asked, directory?: string) => {
     if (!active) return false
-    const client = tryGetClient(connectionService)
-    if (!client) return false
-    if (event.properties.metadata?.["sandboxEscalation"] === true) return false
+    if (event.properties.metadata?.["sandboxEscalation"] === true || event.properties.metadata?.["skillShell"] === true)
+      return false
     const dir =
       directory ?? connectionService.getPermissionDirectory(event.properties.id) ?? resolve(event.properties.sessionID)
-    return replyOnce(client, event.properties.id, dir)
+    return answer(event.properties.id, dir)
   }
 
   context.subscriptions.push(
@@ -104,7 +116,13 @@ export function registerToggleAutoApprove(
       active = next
       generation++
       notify()
+      void drain()
     }),
+    {
+      dispose: connectionService.onStateChange((state) => {
+        if (state === "connected") void drain()
+      }),
+    },
   )
 
   context.subscriptions.push(vscode.commands.registerCommand("dustcode.toggleAutoApprove", toggle))

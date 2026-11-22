@@ -2,13 +2,14 @@ import { createSignal, onCleanup, Show } from "solid-js"
 import { render } from "solid-js/web"
 import { StoryProviders, defaultMockData, mockSessionValue } from "../../webview-ui/src/stories/StoryProviders"
 import { SessionContext } from "../../webview-ui/src/context/session"
+import { handleWakeupMessage } from "../../webview-ui/src/context/session-wakeup"
 import type { SessionContextValue } from "../../webview-ui/src/context/session-types"
 import { MessageList } from "../../webview-ui/src/components/chat/MessageList"
 import { PromptInput } from "../../webview-ui/src/components/chat/PromptInput"
 import { post } from "../../webview-ui/src/utils/webview-message"
 import { TaskHeader } from "../../webview-ui/src/components/chat/TaskHeader"
 import { SessionChanges } from "../../webview-ui/src/components/chat/SessionChanges"
-import type { Message, Part, SessionStatus } from "../../webview-ui/src/types/messages"
+import type { ExtensionMessage, Message, Part, SessionStatus } from "../../webview-ui/src/types/messages"
 import { applyKiloTheme, applyVscodeTheme } from "../../../kilo-ui/src/stories/theme-decorator"
 import "@kilocode/kilo-ui/styles"
 import "../../webview-ui/src/styles/chat.css"
@@ -331,6 +332,9 @@ function App() {
   }
   window.addEventListener("fixtureStatus", change)
   onCleanup(() => window.removeEventListener("fixtureStatus", change))
+  const wakeup = (event: Event) => handleWakeupMessage((event as CustomEvent<ExtensionMessage>).detail)
+  window.addEventListener("fixtureWakeup", wakeup)
+  onCleanup(() => window.removeEventListener("fixtureWakeup", wakeup))
   if (location.search.includes("compact-layout")) {
     const append = () => {
       const part = parts["continuation-30"]!.at(0)!

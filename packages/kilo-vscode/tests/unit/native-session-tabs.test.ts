@@ -333,19 +333,23 @@ describe("native execution context restoration", () => {
     return { create }
   }
 
-  test("restores the host execution directory rather than session metadata across registries", () => {
+  test("restores the host execution directory rather than session metadata across registries", async () => {
     const state = registry()
-    const context = state.create().save("s1", "/worktree")
+    const contexts = state.create()
+    const context = contexts.save("s1", "/worktree")
+    await contexts.flush()
     expect(state.create().restore({ nativeSessionContexts: { s1: context } }, "s1")).toEqual({
       context,
       directory: "/worktree",
     })
   })
 
-  test("two panels with the same session retain distinct trusted execution contexts", () => {
+  test("two panels with the same session retain distinct trusted execution contexts", async () => {
     const state = registry()
-    const first = state.create().save("s1", "/first")
-    const second = state.create().save("s1", "/second")
+    const contexts = state.create()
+    const first = contexts.save("s1", "/first")
+    const second = contexts.save("s1", "/second")
+    await contexts.flush()
     expect(state.create().restore({ nativeSessionContexts: { s1: first } }, "s1").directory).toBe("/first")
     expect(state.create().restore({ nativeSessionContexts: { s1: second } }, "s1").directory).toBe("/second")
   })

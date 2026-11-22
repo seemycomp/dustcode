@@ -134,6 +134,56 @@ function createConnection(client: ReturnType<typeof createClient>) {
 }
 
 describe("KiloProvider pending session refresh", () => {
+  it("coalesces overlapping session-list requests and allows later refreshes", async () => {
+    const client = createClient()
+    const pending = Promise.withResolvers<{ data: unknown[]; response: { headers: Headers } }>()
+    let calls = 0
+    client.experimental.session.list = async () => {
+      calls++
+      return pending.promise as never
+    }
+    const connection = createConnection(client)
+    await connection.connect()
+    const provider = new KiloProvider({} as never, connection as never)
+    const internal = provider as unknown as ProviderInternals
+    const first = internal.handleLoadSessions()
+    const second = internal.handleLoadSessions()
+
+    pending.resolve({ data: [], response: { headers: new Headers() } })
+    await Promise.all([first, second])
+    expect(calls).toBe(1)
+
+    await internal.handleLoadSessions()
+    expect(calls).toBe(2)
+  })
+
+  it("does not block restored chat state on a slow account profile", async () => {
+    const client = createClient()
+    const profile = Promise.withResolvers<{ data: object }>()
+    client.kilo.profile = () => profile.promise
+    const connection = createConnection(client)
+    await connection.connect()
+    const provider = new KiloProvider({} as never, connection as never)
+    const internal = provider as unknown as ProviderInternals
+    const sent: unknown[] = []
+    internal.connectionState = "connected"
+    internal.isWebviewReady = true
+    internal.webview = { postMessage: async (message) => sent.push(message) }
+
+    const sync = internal.syncWebviewState("initializeConnection").then(() => true)
+    try {
+      const ready = await Promise.race([sync, Promise.resolve().then(() => false)])
+      expect(ready).toBe(true)
+      expect(sent).toContainEqual(expect.objectContaining({ type: "gitStatus" }))
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: "profileData" }))
+    } finally {
+      profile.resolve({ data: { id: "account" } })
+      await sync
+    }
+    await Bun.sleep(0)
+    expect(sent).toContainEqual({ type: "profileData", data: { id: "account" } })
+  })
+
   it("syncs startup state without reading legacy credentials or exposing legacy actions", async () => {
     const client = createClient()
     const connection = createConnection(client)

@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { handleSessionLifecycle, sessionProject } from "../../src/agent-manager/session-lifecycle"
+import {
+  handleSessionLifecycle,
+  persistCreatedSession,
+  sessionProject,
+} from "../../src/agent-manager/session-lifecycle"
 import { ProjectContexts } from "../../src/agent-manager/project/contexts"
 import { ProjectRegistry } from "../../src/agent-manager/project/registry"
 import { WorktreeStateManager } from "../../src/agent-manager/WorktreeStateManager"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { AgentManagerOutMessage } from "../../src/agent-manager/types"
 import type { Session } from "@kilocode/sdk/v2/client"
 
@@ -17,6 +24,36 @@ const info: Session = {
 }
 
 describe("session lifecycle merge integration", () => {
+  test("persists a created Local session without an Agent Manager panel", async () => {
+    const root = mkdtempSync(join(tmpdir(), "session-lifecycle-"))
+    const contexts = new ProjectContexts({
+      registry: new ProjectRegistry({ read: () => undefined, write: () => {} }),
+      workspaceRoot: () => root,
+      deps: { log: () => {}, exists: () => true },
+    })
+    const ctx = contexts.active()!
+    const state = ctx.stateManager()
+    const pushed: string[] = []
+    try {
+      await persistCreatedSession("new-task", root, {
+        contexts,
+        ready: async (project) => {
+          await state.load()
+          return project.ensureReady(async () => ({ ok: true, refsFixed: 0 }))
+        },
+        push: (project) => pushed.push(project.id),
+      })
+      expect(state.getSessions()).toEqual([expect.objectContaining({ id: "new-task", worktreeId: null })])
+      const restored = new WorktreeStateManager(root, () => {})
+      await restored.load()
+      expect(restored.getSessions()).toEqual([expect.objectContaining({ id: "new-task", worktreeId: null })])
+      expect(pushed).toEqual([ctx.id])
+    } finally {
+      await state.flush()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test("a transfer from another client replaces stale placement instead of restoring an override", async () => {
     const contexts = new ProjectContexts({
       registry: new ProjectRegistry({ read: () => undefined, write: () => {} }),

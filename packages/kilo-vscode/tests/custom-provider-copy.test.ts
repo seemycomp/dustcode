@@ -73,7 +73,7 @@ it("copies only custom providers into an editable new-provider dialog without ch
         },
       }),
     )
-    page.setDefaultTimeout(5000)
+    page.setDefaultTimeout(15000)
     for (const width of [1100, 420]) {
       await page.setViewportSize({ width, height: 900 })
       await page.goto(server.url.toString())
@@ -126,6 +126,64 @@ it("copies only custom providers into an editable new-provider dialog without ch
       await check(dialog.getByRole("textbox", { name: "Provider ID", exact: true })).toHaveValue("custom")
       await check(dialog.getByRole("textbox", { name: "Provider ID", exact: true })).toBeDisabled()
       await check(dialog.locator('input[type="password"]')).toHaveValue("********")
+      const table = dialog.getByRole("table", { name: "Selected models" })
+      await check(table).toBeVisible()
+      await check(table.getByRole("columnheader")).toHaveText(["ID", "Name", "Reasoning Effort", "Image", "Action"])
+      await table.getByRole("button", { name: "Test", exact: true }).click()
+      const popup = page.getByRole("dialog").last()
+      await check(popup).toContainText("Request")
+      await check(popup).toContainText("Response")
+      await check.poll(() => page.evaluate(() => document.body.dataset.probe)).toBeTruthy()
+      const probe = await page.evaluate(() => JSON.parse(document.body.dataset.probe!))
+      expect(probe).toMatchObject({ npm: "@ai-sdk/anthropic", model: "model-one", providerID: "custom", image: false })
+      expect(probe.apiKey).toBeUndefined()
+      await page.evaluate(
+        (requestId) =>
+          window.dispatchEvent(
+            new CustomEvent("fixture-response", {
+              detail: {
+                type: "customProviderModelTested",
+                requestId,
+                request: {
+                  method: "POST",
+                  url: "https://example.com/v1/messages",
+                  headers: {},
+                  body: { model: "model-one" },
+                },
+              },
+            }),
+          ),
+        probe.requestId,
+      )
+      await check(popup).toContainText("https://example.com/v1/messages")
+      await check(popup.locator("[aria-busy]")).toHaveAttribute("aria-busy", "true")
+      await page.evaluate(
+        (requestId) =>
+          window.dispatchEvent(
+            new CustomEvent("fixture-response", {
+              detail: {
+                type: "customProviderModelTested",
+                requestId,
+                request: {
+                  method: "POST",
+                  url: "https://example.com/v1/messages",
+                  headers: {},
+                  body: { model: "model-one" },
+                },
+                response: { status: 200, statusText: "OK", headers: {}, body: '{"content":"ok"}' },
+              },
+            }),
+          ),
+        probe.requestId,
+      )
+      await check(popup).toContainText('"content": "ok"')
+      await popup.getByRole("button", { name: "Close", exact: true }).click()
+      await check(page.getByRole("dialog")).toHaveCount(1)
+      await table.getByRole("button", { name: "Test Image", exact: true }).click()
+      await check.poll(() => page.evaluate(() => JSON.parse(document.body.dataset.probe!).image)).toBe(true)
+      await page.keyboard.press("Escape")
+      await check(page.getByRole("dialog")).toHaveCount(1)
+      await check(dialog.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Model One")
       await page.goto(server.url.toString())
       await page.getByRole("button", { name: "Copy", exact: true }).nth(1).click()
       await check(page.getByRole("dialog").locator('input[type="password"]')).toHaveValue("{env:CUSTOM_API_KEY}")
@@ -135,6 +193,88 @@ it("copies only custom providers into an editable new-provider dialog without ch
       expect(env.providerID).toBe("env-copy")
       expect(env.config.env).toEqual(["CUSTOM_API_KEY"])
       expect(env.apiKey).toBeUndefined()
+    }
+    await page.goto(server.url.toString())
+    const environment = page
+      .locator("div")
+      .filter({ has: page.getByText("Environment Source", { exact: true }) })
+      .filter({ has: page.getByRole("button", { name: "Edit provider", exact: true }) })
+      .last()
+    await environment.getByRole("button", { name: "Edit provider", exact: true }).click()
+    await page
+      .getByRole("dialog")
+      .getByRole("textbox", { name: "Base URL", exact: true })
+      .fill("https://changed.example.com/v1")
+    await page.getByRole("dialog").getByRole("button", { name: "Test", exact: true }).click()
+    await check.poll(() => page.evaluate(() => document.body.dataset.probe)).toBeTruthy()
+    const environmentProbe = await page.evaluate(() => JSON.parse(document.body.dataset.probe!))
+    expect(environmentProbe.providerID).toBe("env")
+    expect(environmentProbe.env).toBeUndefined()
+    expect(environmentProbe.apiKey).toBeUndefined()
+
+    for (const width of [1100, 420]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto(server.url.toString())
+      const source = page
+        .locator("div")
+        .filter({ has: page.getByText("Custom Source", { exact: true }) })
+        .filter({ has: page.getByRole("button", { name: "Edit provider", exact: true }) })
+        .last()
+      await source.getByRole("button", { name: "Edit provider", exact: true }).click()
+      const dialog = page.getByRole("dialog")
+      await dialog.getByRole("button", { name: "Anthropic Messages", exact: true }).click()
+      await page
+        .locator('[data-slot="select-select-item"]')
+        .filter({ hasText: /^OpenAI Compatible$/ })
+        .click()
+      const fetched = dialog.getByRole("table", { name: "Fetched models", exact: true })
+      const selected = dialog.getByRole("table", { name: "Selected models", exact: true })
+      await check(fetched).toBeVisible()
+      await check(fetched.getByRole("columnheader")).toHaveText(["ID", "Name", "Reasoning Effort", "Image", "Action"])
+      await check(dialog.getByRole("table")).toHaveCount(2)
+      expect(
+        await fetched.evaluate(
+          (node) =>
+            !!(
+              node.compareDocumentPosition(document.querySelector('table[aria-label="Selected models"]')!) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+            ),
+        ),
+      ).toBe(true)
+      const bounds = await dialog.boundingBox()
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width)
+      await fetched.getByRole("row").nth(1).getByRole("button", { name: "Test Image", exact: true }).click()
+      await check.poll(() => page.evaluate(() => JSON.parse(document.body.dataset.probe!).model)).toBe("fetched-one")
+      const probe = await page.evaluate(() => JSON.parse(document.body.dataset.probe!))
+      expect(probe.image).toBe(true)
+      await page.evaluate(
+        (requestId) =>
+          window.dispatchEvent(
+            new CustomEvent("fixture-response", {
+              detail: { type: "customProviderModelTested", requestId, error: "Connection refused" },
+            }),
+          ),
+        probe.requestId,
+      )
+      await check(page.getByRole("dialog").last().getByRole("alert")).toHaveText("Connection refused")
+      await page.keyboard.press("Escape")
+      await check(page.getByRole("dialog")).toHaveCount(1)
+      await fetched.getByRole("checkbox", { name: "fetched-two", exact: true }).press("Space")
+      await check(fetched.getByRole("checkbox", { name: "fetched-two", exact: true })).not.toBeChecked()
+      await dialog.getByRole("button", { name: "Add 1 model(s)", exact: true }).click()
+      await check(selected.getByRole("textbox", { name: "ID", exact: true }).last()).toHaveValue("fetched-one")
+      await check(fetched.getByRole("row")).toHaveCount(2)
+      await selected.getByRole("row").last().getByRole("checkbox", { name: "Reasoning", exact: true }).press("Space")
+      await selected.getByRole("row").last().getByRole("checkbox", { name: "High", exact: true }).press("Space")
+      await selected.getByRole("row").last().getByRole("checkbox", { name: "Image", exact: true }).press("Space")
+      await dialog.getByRole("button", { name: "Submit", exact: true }).click()
+      await check.poll(() => page.evaluate(() => document.body.dataset.saved)).toBeTruthy()
+      const saved = await page.evaluate(() => JSON.parse(document.body.dataset.saved!))
+      expect(saved.config.models["fetched-one"]).toMatchObject({
+        reasoning: true,
+        modalities: { input: ["text", "image"] },
+        variants: { high: { disabled: true } },
+      })
     }
     await page.clock.install()
     for (const width of [1100, 420]) {
@@ -221,4 +361,4 @@ it("copies only custom providers into an editable new-provider dialog without ch
     await browser.close()
     server.stop(true)
   }
-}, 120000)
+}, 240000)

@@ -1082,7 +1082,7 @@ describe("KiloProvider — pending session refresh on reconnect", () => {
   it("handleLoadSessions delegates to loadSessionsUtil", () => {
     const start = provider.indexOf("private async handleLoadSessions(")
     expect(start, "handleLoadSessions must exist").toBeGreaterThan(-1)
-    const snippet = provider.slice(start, start + 700)
+    const snippet = provider.slice(start, provider.indexOf("\n  }", start))
     expect(snippet, "must call loadSessionsUtil").toContain("loadSessionsUtil")
   })
 

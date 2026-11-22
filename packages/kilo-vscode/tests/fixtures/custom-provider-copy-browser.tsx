@@ -40,6 +40,17 @@ applyKiloTheme("kilo-vscode", applyVscodeTheme("light-modern"))
 window.addEventListener("fixture-outgoing", (event) => {
   const message = (event as CustomEvent).detail
   if (message.type === "saveCustomProvider") document.body.dataset.saved = JSON.stringify(message)
+  if (message.type === "testCustomProviderModel") document.body.dataset.probe = JSON.stringify(message)
+  if (message.type === "fetchCustomProviderModels") {
+    post({
+      type: "customProviderModelsFetched",
+      requestId: message.requestId,
+      models: [
+        { id: "fetched-one", name: "Fetched One" },
+        { id: "fetched-two", name: "Fetched Two" },
+      ],
+    })
+  }
 })
 window.addEventListener("fixture-response", (event) => post((event as CustomEvent).detail))
 

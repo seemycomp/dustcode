@@ -24,6 +24,7 @@ import { useSession } from "../../context/session"
 import { WorkingIndicator } from "../shared/WorkingIndicator"
 import { showsWorking } from "../shared/working-indicator-utils"
 import { running } from "../../context/session-timing"
+import { scheduledSince } from "../../context/session-wakeup"
 import { useGoalDock } from "./goal/useGoalDock"
 import { AgentStack, useAgentStack } from "./AgentStack"
 import { SwarmBoardButton, useSwarmBoard } from "./SwarmBoard"
@@ -58,6 +59,7 @@ export const SessionDock: Component<SessionDockProps> = (props) => {
       session.submitting(),
       !!props.blocked,
       running(session.currentSession()?.goal, session.status(), session.closeReason()),
+      scheduledSince(session.currentSessionID()) !== undefined,
     )
   const actions = () => !working() && !props.blocked && (props.hasActions?.() ?? false)
   const visible = () => !props.readonly && stack.shown()

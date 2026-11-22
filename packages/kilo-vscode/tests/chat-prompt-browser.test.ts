@@ -668,6 +668,47 @@ it("keeps prompts in the readable lane, clamps display, and pins live and virtua
   }
 }, 180000)
 
+it("shows scheduled waits using the transcript working indicator", async () => {
+  const { browser, server } = await createFixture()
+  try {
+    for (const width of [320, 1000]) {
+      const page = await browser.newPage({ viewport: { width, height: 850 } })
+      await page.goto(`${server.url}?working`)
+      const status = page.locator('[data-slot="message-list-working"]')
+      const label = status.locator('.working-status-line:not([data-old]) [data-component="text-shimmer"]')
+      const change = (detail: { type: string; blocked?: boolean }) =>
+        page.evaluate((detail) => window.dispatchEvent(new CustomEvent("fixtureStatus", { detail })), detail)
+      const wakeup = (sessionID: string, pending: number) =>
+        page.evaluate((detail) => window.dispatchEvent(new CustomEvent("fixtureWakeup", { detail })), {
+          type: "sessionWakeup",
+          sessionID,
+          pending,
+        })
+
+      await check(label).toHaveAttribute("aria-label", "Thinking")
+      await wakeup("prompt-browser", 1)
+      await check(label).toHaveAttribute("aria-label", "Thinking")
+      await change({ type: "idle" })
+      await check(label).toHaveAttribute("aria-label", "Scheduled")
+      await check(status.locator('[data-component="spinner"]')).toBeVisible()
+      await check(status.locator(".working-elapsed:not([data-empty])")).toHaveText(/^[1-9]\d*s$/)
+      await change({ type: "idle", blocked: true })
+      await check(status).toHaveCount(0)
+      await change({ type: "idle", blocked: false })
+      await check(label).toHaveAttribute("aria-label", "Scheduled")
+      await wakeup("other-session", 1)
+      await wakeup("prompt-browser", 0)
+      await check(status).toHaveCount(0)
+      await change({ type: "busy" })
+      await check(label).toHaveAttribute("aria-label", "Thinking")
+      await page.close()
+    }
+  } finally {
+    await browser.close()
+    await server.stop(true)
+  }
+}, 120000)
+
 it("retries the active wait without resending a prompt and keeps Cancel available", async () => {
   const { browser, server } = await createFixture()
   try {

@@ -1,4 +1,5 @@
 import { Button } from "@kilocode/kilo-ui/button"
+import { Checkbox } from "@kilocode/kilo-ui/checkbox"
 import { useDialog } from "@kilocode/kilo-ui/context/dialog"
 import { Dialog } from "@kilocode/kilo-ui/dialog"
 import { IconButton } from "@kilocode/kilo-ui/icon-button"
@@ -22,7 +23,9 @@ import {
   isCustomProviderPackage,
   type CustomProviderPackage,
 } from "../../../../src/shared/provider-model"
-import { ModelCard } from "./CustomProviderModelCard"
+import { ModelRow, ModelTable, ProbeActions } from "./CustomProviderModelCard"
+import { CustomProviderTestDialog } from "./CustomProviderTestDialog"
+import "../../styles/settings.css"
 import { efforts, toggle } from "./custom-provider-efforts"
 import type {
   ChatTemplateArgsValue,
@@ -451,6 +454,27 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     setSearch("")
   }
 
+  function test(model: string, image: boolean) {
+    const touched = apiTouched()
+    const stored = !touched && !props.copy
+    const raw = (stored ? "" : form.apiKey).trim()
+    const env = raw.match(/^\{env:([^}]+)\}$/)?.[1]?.trim()
+    const headers = Object.fromEntries(
+      form.headers.map((h) => [h.key.trim(), h.value.trim()]).filter(([key, value]) => key && value),
+    )
+    const request = {
+      npm: form.npm,
+      baseURL: form.baseURL.trim(),
+      model: model.trim(),
+      image,
+      apiKey: env ? undefined : raw || (touched ? "" : undefined),
+      env,
+      providerID: stored ? props.existing?.providerID : undefined,
+      headers,
+    }
+    dialog.push(() => <CustomProviderTestDialog request={request} />)
+  }
+
   // ── Form helpers ────────────────────────────────────────────────────
 
   function goBack() {
@@ -564,7 +588,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
 
   return (
     <Dialog
-      size="large"
+      size="x-large"
       title={
         <IconButton
           tabIndex={-1}
@@ -737,50 +761,8 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
                 >
                   {language.t("provider.custom.models.fetch.button")}
                 </Button>
-                <Button
-                  type="button"
-                  size="small"
-                  variant="ghost"
-                  onClick={toggleAllReasoning}
-                  disabled={form.models.length === 0}
-                >
-                  {language.t("provider.custom.models.toggleReasoning")}
-                </Button>
-                <Button
-                  type="button"
-                  size="small"
-                  variant="ghost"
-                  onClick={toggleAllImages}
-                  disabled={form.models.length === 0}
-                >
-                  {language.t("provider.custom.models.toggleImages")}
-                </Button>
               </div>
             </div>
-            <For each={form.models}>
-              {(m, i) => (
-                <ModelCard
-                  m={m}
-                  errors={errors.models[i()] ?? {}}
-                  t={language.t}
-                  canRemove={form.models.length > 1}
-                  npm={form.npm}
-                  onApply={() => setForm("models", i(), "preset", true)}
-                  onEffort={(name, checked) => {
-                    setForm("models", i(), "variants", toggle(efforts(m, form.npm), name, checked))
-                    setForm("models", i(), "explicit", true)
-                  }}
-                  onChangeId={(v) => setForm("models", i(), "id", v)}
-                  onChangeName={(v) => setForm("models", i(), "name", v)}
-                  onChangeReasoning={(v) => reasoning(i(), v)}
-                  onChangeSupportsImages={(v) => setForm("models", i(), "supportsImages", v)}
-                  onRemove={() => removeModel(i())}
-                />
-              )}
-            </For>
-            <Button type="button" size="small" variant="ghost" icon="plus-small" onClick={addModel}>
-              {language.t("provider.custom.models.add")}
-            </Button>
 
             {/* Fetch error */}
             <Show when={fetchError()}>
@@ -868,40 +850,26 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
                     />
                   </Show>
 
-                  {/* Model list */}
-                  <div
-                    style={{
-                      "max-height": "200px",
-                      "overflow-y": "auto",
-                      display: "flex",
-                      "flex-direction": "column",
-                      gap: "2px",
-                    }}
-                  >
+                  <ModelTable label={language.t("provider.custom.models.fetched")} t={language.t}>
                     <For each={filtered()}>
                       {(m) => (
-                        <label
-                          style={{
-                            display: "flex",
-                            "align-items": "center",
-                            gap: "8px",
-                            padding: "4px 2px",
-                            cursor: "pointer",
-                            "font-size": "var(--kilo-font-size-13)",
-                            color: "var(--text-base, var(--vscode-foreground))",
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={selected().has(m.id)}
-                            onChange={() => toggleModel(m.id)}
-                            style={{ cursor: "pointer" }}
-                          />
-                          {m.id}
-                        </label>
+                        <tr>
+                          <td>{m.id}</td>
+                          <td>{m.name}</td>
+                          <td>{language.t("provider.custom.models.unreported")}</td>
+                          <td>{language.t("provider.custom.models.unreported")}</td>
+                          <td>
+                            <div class="custom-provider-model-actions">
+                              <Checkbox checked={selected().has(m.id)} onChange={() => toggleModel(m.id)}>
+                                {m.id}
+                              </Checkbox>
+                              <ProbeActions t={language.t} onTest={(image) => test(m.id, image)} />
+                            </div>
+                          </td>
+                        </tr>
                       )}
                     </For>
-                  </div>
+                  </ModelTable>
 
                   {/* Actions */}
                   <div style={{ display: "flex", gap: "8px", "margin-top": "4px" }}>
@@ -915,6 +883,45 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
                 </div>
               )}
             </Show>
+            <div class="custom-provider-model-toolbar">
+              <span>{language.t("provider.custom.models.selected")}</span>
+              <div class="custom-provider-model-actions">
+                <Button type="button" size="small" variant="ghost" onClick={toggleAllReasoning}>
+                  {language.t("provider.custom.models.toggleReasoning")}
+                </Button>
+                <Button type="button" size="small" variant="ghost" onClick={toggleAllImages}>
+                  {language.t("provider.custom.models.toggleImages")}
+                </Button>
+              </div>
+            </div>
+            <ModelTable label={language.t("provider.custom.models.selected")} t={language.t}>
+              <For each={form.models}>
+                {(m, i) => (
+                  <ModelRow
+                    m={m}
+                    errors={errors.models[i()] ?? {}}
+                    t={language.t}
+                    canRemove={form.models.length > 1}
+                    npm={form.npm}
+                    onApply={() => setForm("models", i(), "preset", true)}
+                    onEffort={(name, checked) => {
+                      setForm("models", i(), "variants", toggle(efforts(m, form.npm), name, checked))
+                      setForm("models", i(), "explicit", true)
+                    }}
+                    onChangeId={(v) => setForm("models", i(), "id", v)}
+                    onChangeName={(v) => setForm("models", i(), "name", v)}
+                    onChangeReasoning={(v) => reasoning(i(), v)}
+                    onChangeSupportsImages={(v) => setForm("models", i(), "supportsImages", v)}
+                    onRemove={() => removeModel(i())}
+                    canTest={!!m.id.trim() && /^https?:\/\//.test(form.baseURL.trim())}
+                    onTest={(image) => test(m.id, image)}
+                  />
+                )}
+              </For>
+            </ModelTable>
+            <Button type="button" size="small" variant="ghost" icon="plus-small" onClick={addModel}>
+              {language.t("provider.custom.models.add")}
+            </Button>
           </div>
 
           {/* Headers */}

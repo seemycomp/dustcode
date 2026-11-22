@@ -649,6 +649,7 @@ describe("KiloProvider native tab loading", () => {
   it("loads a restored trusted working directory without replacing it with metadata", async () => {
     const dir = await mkdtemp(join(tmpdir(), "native-context-"))
     const client = createClient({ sessionData: mkSession() })
+    const gets = spyOn(client.session, "get")
     const messages = spyOn(client.session, "messages")
     try {
       const { provider, internal } = makeProvider(client, {
@@ -660,11 +661,13 @@ describe("KiloProvider native tab loading", () => {
       refresh.postMessage({ type: "sessionsLoaded", sessions: [] })
       await provider.loadMessages("s1")
       expect(provider.getSessionDirectories().get("s1")).toBe(dir)
+      expect(gets).toHaveBeenCalledTimes(1)
       expect(messages).toHaveBeenCalled()
       expect(messages.mock.calls.every(([params]) => params.directory === dir)).toBe(true)
       expect(provider.getSelectedSessionId()).toBe("s1")
     } finally {
       messages.mockRestore()
+      gets.mockRestore()
       await rm(dir, { recursive: true, force: true })
     }
   })

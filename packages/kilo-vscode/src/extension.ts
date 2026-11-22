@@ -58,6 +58,7 @@ import { showAuthUrl } from "./kilo-provider/mcp-oauth"
 
 let agentManager: AgentManagerProvider | undefined
 let caffeination: CaffeinationService | undefined
+let nativeContexts: NativeSessionContexts | undefined
 let shuttingDown = false
 
 const RESTORE_KEY = "kilo.workbench.restore"
@@ -181,6 +182,7 @@ export async function activate(context: vscode.ExtensionContext) {
   // collapse them into a "..." overflow menu, hiding important buttons like Settings.
   const tabPanels = new Map<vscode.WebviewPanel, KiloProvider>()
   const contexts = new NativeSessionContexts(context.workspaceState)
+  nativeContexts = contexts
   const activeTabProvider = () => {
     if (chat instanceof KiloProvider && [...tabPanels.values()].includes(chat)) return chat
     for (const [panel, p] of tabPanels) {
@@ -501,6 +503,7 @@ export async function activate(context: vscode.ExtensionContext) {
       topBarSurface: "tab",
       nativeSessionTab: initial,
       nativeSessionScope: scope,
+      persistSession: (id, dir) => agentManagerProvider.persistSession(id, dir),
       rootDirectory: scope ? () => scope.directory : undefined,
       routeService: scope?.routes,
       projectQualifier: scope ? () => ({ projectId: scope.projectId }) : undefined,
@@ -638,21 +641,15 @@ export async function activate(context: vscode.ExtensionContext) {
           saved.scope && saved.directory
             ? await (async () => {
                 const binding = { ...saved.scope!, directory: saved.directory! }
-                const scope = id
-                  ? (
-                      await agentManagerHost.resolveNativeSession({
-                        type: "agentManager.openSessionInTab",
-                        projectId: binding.projectId,
-                        sessionId: id,
-                      })
-                    ).scope
-                  : await agentManagerHost.resolveNativeScope(binding)
+                // Restore host placement before connecting; backend startup must not permanently disable a tab.
+                const scope = await agentManagerHost.resolveNativeScope(binding)
                 if (
                   scope.worktreeId !== binding.worktreeId ||
                   !sameDirectory(scope.root, binding.root) ||
                   !sameDirectory(scope.directory, binding.directory)
                 )
                   throw new Error("This conversation's saved placement is missing or changed.")
+                scope.validate(id)
                 return { scope, unavailable: false, error: undefined }
               })().catch((err: unknown) => ({
                 scope: undefined,
@@ -1149,11 +1146,12 @@ export async function activate(context: vscode.ExtensionContext) {
 
 export async function deactivate() {
   shuttingDown = true
-  const results = await Promise.allSettled([caffeination?.dispose(), agentManager?.shutdown()])
+  const results = await Promise.allSettled([caffeination?.dispose(), agentManager?.shutdown(), nativeContexts?.flush()])
   for (const result of results) {
     if (result.status === "rejected") console.warn("[Dustcode] Extension shutdown failed:", result.reason)
   }
   TelemetryProxy.getInstance().shutdown()
+  nativeContexts = undefined
 }
 
 /** Current IDE color scheme, so the Integrated Browser matches the editor theme. */

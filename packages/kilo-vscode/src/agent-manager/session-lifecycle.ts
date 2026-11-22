@@ -4,7 +4,10 @@ import { resolvePlacement } from "./project/placement"
 import type { ProjectContexts } from "./project/contexts"
 import type { AgentManagerOutMessage } from "./types"
 import { samePath } from "./project/paths"
+import { canonicalizePath } from "./project/paths"
 import type { ProjectContext } from "./project/context"
+import type { ProjectInitResult } from "./project/context"
+import type { ProjectRouteService } from "./project/route"
 import type { ProjectMessageDeps } from "./project/messages"
 import type { SessionProvider } from "./host"
 import type { AgentHistory } from "./history"
@@ -21,6 +24,28 @@ type Deps = {
 }
 
 type Event = { type?: string; properties?: { info?: Session; sessionID?: string } }
+
+export async function persistCreatedSession(
+  id: string,
+  directory: string,
+  deps: {
+    contexts: ProjectContexts
+    ready: (ctx: ProjectContext) => Promise<ProjectInitResult>
+    routes?: ProjectRouteService
+    push: (ctx: ProjectContext) => void
+  },
+): Promise<void> {
+  const path = canonicalizePath(directory)
+  const ctx = deps.contexts.byDirectory(path)
+  if (!ctx) return
+  const result = await deps.ready(ctx)
+  if (!result.ok || !result.current) throw new Error("The conversation's project is not ready.")
+  const state = ctx.stateManager()
+  if (state.sessionPlacement(id) === undefined) state.addSession(id, state.findWorktreeByPath(path)?.id ?? null)
+  deps.routes?.registerSession({ projectId: ctx.id, sessionId: id }, path, ctx.generation)
+  await state.flush()
+  deps.push(ctx)
+}
 
 function known(ctx: ProjectContext, id: string, sessions?: SessionProvider): boolean {
   return (

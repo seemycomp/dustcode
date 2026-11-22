@@ -1661,6 +1661,19 @@ export interface FetchCustomProviderModelsMessage {
   headers?: Record<string, string>
 }
 
+export interface TestCustomProviderModelMessage {
+  type: "testCustomProviderModel"
+  requestId: string
+  npm: import("../../../../src/shared/provider-model").CustomProviderPackage
+  baseURL: string
+  model: string
+  image: boolean
+  apiKey?: string
+  env?: string
+  providerID?: string
+  headers?: Record<string, string>
+}
+
 export interface PersistRecentsRequest {
   type: "persistRecents"
   recents: ModelSelection[]
@@ -2062,6 +2075,7 @@ export type WebviewMessage =
   | AnacondaDesktopWebviewMessage
   | SaveCustomProviderMessage
   | FetchCustomProviderModelsMessage
+  | TestCustomProviderModelMessage
   | PersistRecentsRequest
   | RequestRecentsMessage
   | RecordModelUsageMessage

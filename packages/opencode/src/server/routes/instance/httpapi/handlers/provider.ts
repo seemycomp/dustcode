@@ -67,7 +67,9 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
       if (Option.isNone(info) || organization(config.provider?.kilo?.options, info.value)) delete filtered.kilo
       const providers = filterPromptTrainingModels(
         Object.assign(
-          mapValues(filtered, (item) => Provider.fromModelsDevProvider(item)),
+          mapValues(filtered, (item, id) =>
+            Object.hasOwn(connected, id) ? connected[ProviderV2.ID.make(id)] : Provider.fromModelsDevProvider(item),
+          ),
           connected,
         ),
         config.hide_prompt_training_models === true,

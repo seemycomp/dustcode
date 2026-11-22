@@ -336,6 +336,38 @@ test("shows recent posts in the dock and marks new posts until the panel opens",
   await expect(page.locator('[data-slot="board-panel"]')).toHaveCount(0)
 })
 
+test("updates the Board header as background subagents finish", async ({ page }) => {
+  const scene = await setup(page)
+  await scene.toggle.click()
+  await result(page, await scene.current(2))
+  const count = page.locator('[data-slot="board-panel-header"] [data-slot="board-running"]')
+  const update = (statuses: ("running" | "completed")[]) =>
+    page.evaluate((message) => window.postMessage(message, "*"), {
+      type: "backgroundJobsLoaded",
+      sessionID: board.ownerSessionID,
+      requestID: "activity",
+      jobs: statuses.map((status, index) => ({
+        id: `job-${index}`,
+        type: "task",
+        status,
+        started_at: 1,
+        metadata: { parentSessionId: board.ownerSessionID, background: index !== 2 },
+      })),
+    })
+
+  await expect(count.locator('[data-slot="board-running-count"]')).toHaveText("0")
+  await update(["running", "running", "running"])
+  await expect(count.locator('[data-slot="board-running-count"]')).toHaveText("2")
+  await expect(count.locator("svg")).toBeVisible()
+  await update(["completed", "running", "running"])
+  await expect(count.locator('[data-slot="board-running-count"]')).toHaveText("1")
+  await page.getByRole("button", { name: "Open board", exact: true }).click()
+  const full = page.getByRole("dialog", { name: "Board", exact: true }).locator('[data-slot="board-running"]')
+  await expect(full.locator('[data-slot="board-running-count"]')).toHaveText("1")
+  await update(["completed", "completed", "running"])
+  await expect(full.locator('[data-slot="board-running-count"]')).toHaveText("0")
+})
+
 test("does not check hidden views and rechecks availability when the view returns", async ({ page }) => {
   const scene = await setup(page, empty)
   await change(page, { active: false })

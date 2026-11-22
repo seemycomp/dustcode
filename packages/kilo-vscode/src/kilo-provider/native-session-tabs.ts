@@ -46,6 +46,7 @@ export async function nativeContextAvailable(
 /** Persist trusted execution bindings, not panel ownership or a global active session. */
 export class NativeSessionContexts {
   private readonly key = "dustcode.nativeSessionContexts"
+  private pending: Promise<void> = Promise.resolve()
   private readonly bindings: Record<
     string,
     { id: string; directory: string; scope?: Pick<NativeSessionScope, "projectId" | "root" | "worktreeId"> }
@@ -64,10 +65,16 @@ export class NativeSessionContexts {
     const binding = this.bindings[context]
     if (binding?.id === id && binding.directory === directory) return context
     this.bindings[context] = { id, directory, ...(placement ? { scope: placement } : {}) }
-    void this.state.update(this.key, { ...this.bindings }).then(undefined, (error) => {
-      console.error("[Dustcode] Failed to persist native session context:", error)
-    })
+    this.pending = this.pending
+      .then(() => this.state.update(this.key, { ...this.bindings }))
+      .catch((error: unknown) => {
+        console.error("[Dustcode] Failed to persist native session context:", error)
+      })
     return context
+  }
+
+  flush(): Promise<void> {
+    return this.pending
   }
 
   restore(

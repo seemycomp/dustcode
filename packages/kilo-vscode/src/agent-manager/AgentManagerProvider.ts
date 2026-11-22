@@ -105,7 +105,7 @@ import { handleRecovery, type RecoveryMessage } from "./worktree-recovery"
 import { runDoctor } from "./worktree-doctor"
 import type { BrowserBroker } from "../services/browser-automation"
 import { createBrowserLifecycle } from "./browser-lifecycle"
-import { handleSessionLifecycle } from "./session-lifecycle"
+import { handleSessionLifecycle, persistCreatedSession } from "./session-lifecycle"
 import { isRestrictedRoot } from "./home-workspace"
 export class AgentManagerProvider implements Disposable {
   public static readonly viewType = "dustcode.AgentManagerPanel"
@@ -555,7 +555,7 @@ export class AgentManagerProvider implements Disposable {
 
     const worktree = await this.onWorktreeMessage(m)
     if (worktree !== undefined) return worktree
-    const session = this.onSessionMessage(m, msg)
+    const session = await this.onSessionMessage(m, msg, ctx)
     if (session !== undefined) return session
     if (this.browserLifecycle.handle(m)) return null
     const ui = this.onUiMessage(m, msg)
@@ -627,10 +627,11 @@ export class AgentManagerProvider implements Disposable {
     if (m.type === "agentManager.closeSession") return this.onCloseSession(m.sessionId)
   }
 
-  private onSessionMessage(
+  private async onSessionMessage(
     m: AgentManagerInMessage,
     msg: Record<string, unknown>,
-  ): Record<string, unknown> | null | undefined {
+    ctx: ProjectContext,
+  ): Promise<Record<string, unknown> | null | undefined> {
     if (m.type === "agentManager.openLocally") {
       this.browserLifecycle.close(m.sessionId)
       this.panel?.sessions.clearSessionDirectory(m.sessionId)
@@ -656,16 +657,15 @@ export class AgentManagerProvider implements Disposable {
         this.panelSessions.delete(m.draftID)
         this.panelSessions.add(m.sessionId)
       }
-      void this.stateReady?.then(() => {
-        const state = this.getStateManager()
-        if (!state) return
-        if (persist) {
-          if (!state.getSession(m.sessionId)) state.addSession(m.sessionId, null)
-          return
-        }
+      if (persist) {
+        await this.persistSession(m.sessionId, ctx.root)
+        return null
+      }
+      const state = this.getStateManager()
+      if (state) {
         this.browserLifecycle.close(m.sessionId)
         state.removeSession(m.sessionId)
-      })
+      }
       return null
     }
     if (
@@ -1841,6 +1841,15 @@ export class AgentManagerProvider implements Disposable {
       quarantined: () => [...this.prBridge.poller.paused(), ...this.statsPoller.paused()],
       out: this.outputChannel,
       log: (...args) => this.log(...args),
+    })
+  }
+
+  public persistSession(id: string, directory: string): Promise<void> {
+    return persistCreatedSession(id, directory, {
+      contexts: this.contexts,
+      ready: (ctx) => initContextState(ctx, (...args) => this.log(...args), { warm: false }),
+      routes: this.host.projectRoutes?.(),
+      push: (ctx) => this.pushState(ctx),
     })
   }
 

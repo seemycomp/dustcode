@@ -194,6 +194,16 @@ function compactionGroup(turn: MessageTurn, user: Part[], parts: (id: string) =>
   }
 }
 
+function finalAnswer(part: Part) {
+  if (part.type !== "text" || part.synthetic || !part.text.trim()) return false
+  const metadata = part.metadata
+  if (!metadata || typeof metadata !== "object") return false
+  if (metadata.phase === "final_answer") return true
+  return Object.values(metadata).some(
+    (value) => value && typeof value === "object" && !Array.isArray(value) && "phase" in value && value.phase === "final_answer",
+  )
+}
+
 export function userContent(parts: Part[]) {
   const text = parts.find((part) => part.type === "text" && (!part.synthetic || part.metadata?.wakeup === true))
   if (text?.type === "text" && text.text.trim()) return true
@@ -224,14 +234,9 @@ function finalizing(turn: MessageTurn, parts: (id: string) => Part[], live: bool
   if (!last) return undefined
   const visible = parts(last.id)
   const content = visible.slice(visible.findLastIndex((part) => part.type === "tool" || part.type === "reasoning") + 1)
-  const final = (part: Part) => {
-    if (part.type !== "text" || part.synthetic || !part.text.trim()) return false
-    const provider = part.metadata?.openai
-    return !!provider && typeof provider === "object" && "phase" in provider && provider.phase === "final_answer"
-  }
   const end = content.findLast((part) => part.type === "text" && !part.synthetic && part.text.trim())
-  if (!end || !final(end)) return undefined
-  return { start: content.find(final)!, end }
+  if (!end || !finalAnswer(end)) return undefined
+  return { start: content.find(finalAnswer)!, end }
 }
 
 function conclusion(
@@ -319,7 +324,9 @@ export function transcriptRows(
     const timing = turnTiming(
       turn,
       opts.revert,
-      streamed?.start.type === "text" ? streamed.start.time?.start : undefined,
+      streamed?.start.type === "text"
+        ? (streamed.start.time?.start ?? turn.assistant.at(-1)?.time?.created ?? turn.user.time?.created)
+        : undefined,
     )
     const final = conclusion(turn, parts, anchor, timing, meta.live && !streamed, streamed?.start)
     const user = turn.partial ? [] : parts(turn.user.id)

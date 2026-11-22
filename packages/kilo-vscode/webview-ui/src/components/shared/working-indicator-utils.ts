@@ -19,7 +19,13 @@ export function tracksElapsed(
  * unconditionally, so the two states can never both claim the row (or both
  * stay empty) and change the dock's height.
  */
-export function showsWorking(status: SessionStatus, submitting: boolean, blocked: boolean, goal = false): boolean {
+export function showsWorking(
+  status: SessionStatus,
+  submitting: boolean,
+  blocked: boolean,
+  goal = false,
+  scheduled = false,
+): boolean {
   if (blocked) return false
-  return submitting || status !== "idle" || goal
+  return submitting || status !== "idle" || goal || scheduled
 }

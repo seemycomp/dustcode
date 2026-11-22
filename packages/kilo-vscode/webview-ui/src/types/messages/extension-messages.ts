@@ -1639,6 +1639,12 @@ export interface CustomProviderModelsFetchedMessage {
   auth?: boolean
 }
 
+export type CustomProviderModelTestedMessage =
+  import("../../../../src/shared/custom-provider-probe").ProviderProbeResult & {
+    type: "customProviderModelTested"
+    requestId: string
+  }
+
 export interface McpStatusEntry {
   status: "connected" | "disabled" | "failed" | "needs_auth" | "needs_client_registration"
   error?: string
@@ -2072,6 +2078,7 @@ export type ExtensionMessage =
   | ProviderActionErrorMessage
   | AnacondaDesktopExtensionMessage
   | CustomProviderModelsFetchedMessage
+  | CustomProviderModelTestedMessage
   | RecentsLoadedMessage
   | ModelSelectorExpandedLoadedMessage
   | FavoritesLoadedMessage
