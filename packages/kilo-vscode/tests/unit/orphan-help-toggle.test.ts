@@ -1,5 +1,8 @@
 import { it } from "bun:test"
-import { fixture } from "../fixtures/run"
+import { prepared } from "../fixtures/render"
 
-it("collapses the leftover-worktree explanation behind a Show more / Show less toggle", () =>
-  fixture("orphan-help-toggle"))
+it(
+  "collapses the leftover-worktree explanation behind a Show more / Show less toggle",
+  prepared("orphan-help-toggle"),
+  15_000,
+)

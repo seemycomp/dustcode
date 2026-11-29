@@ -76,6 +76,7 @@ function ctx(opts: {
   let revision = 0
 
   const permDirs = new Map<string, string>()
+  const sessions = new Map<string, string>()
   const fake: PermissionContext = {
     client: sdk as unknown as PermissionContext["client"],
     currentSessionId: undefined,
@@ -84,10 +85,15 @@ function ctx(opts: {
     extraDirectories: () => opts.extra ?? [],
     postMessage: (msg) => messages.push(msg),
     getWorkspaceDirectory: () => opts.workspace ?? "/workspace",
-    recordPermissionDirectory: (id, dir) => permDirs.set(id, dir),
+    recordPermissionDirectory: (id, dir, sid) => {
+      permDirs.set(id, dir)
+      sessions.set(id, sid)
+    },
     getPermissionDirectory: (id) => permDirs.get(id),
+    getPermissionSession: (id) => sessions.get(id),
     clearPermissionDirectory: (id) => {
       permDirs.delete(id)
+      sessions.delete(id)
       revision += 1
     },
     getPermissionRevision: () => revision,
@@ -100,6 +106,7 @@ function ctx(opts: {
           continue
         }
         permDirs.delete(key)
+        sessions.delete(key)
       }
     },
   }
@@ -136,21 +143,31 @@ describe("recoveryDirs", () => {
 })
 
 describe("handlePermissionResponse", () => {
-  it("falls back to the session directory when no permission directory is recorded", async () => {
-    const { fake, messages, replies } = ctx({ tracked: ["child"] })
+  it.each([undefined, "other"])("refuses a caller without a matching recorded permission session (%j)", async (sid) => {
+    const { fake, permDirs, saves, replies, messages } = ctx({ tracked: ["child"] })
+    if (sid) fake.recordPermissionDirectory("p1", "/workspace", sid)
+    else permDirs.set("p1", "/workspace")
+
+    await handlePermissionResponse(fake, "p1", "child", "reject", [], ["fixture"])
+
+    expect(saves).toEqual([])
+    expect(replies).toEqual([])
+    expect(messages).toEqual([{ type: "permissionError", permissionID: "p1", reason: expect.any(String) }])
+    expect(permDirs.get("p1")).toBe("/workspace")
+  })
+
+  it("keeps an unproven permission retryable without saving rules or replying", async () => {
+    const { fake, messages, replies, saves } = ctx({ tracked: ["child"] })
     const routed: PermissionContext = {
       ...fake,
       getWorkspaceDirectory: (id) => (id === "child" ? "/workspace/.kilo/worktrees/feature" : "/workspace"),
     }
 
-    await handlePermissionResponse(routed, "missing", "child", "once", [], [])
+    await handlePermissionResponse(routed, "missing", "child", "always", ["fixture"], [])
 
-    expect(replies).toEqual([
-      { requestID: "missing", reply: "once", directory: "/workspace/.kilo/worktrees/feature", interactive: true },
-    ])
-    expect(messages).toEqual([
-      { type: "permissionResolved", permissionID: "missing", sessionID: "child", response: "once" },
-    ])
+    expect(saves).toEqual([])
+    expect(replies).toEqual([])
+    expect(messages).toEqual([{ type: "permissionError", permissionID: "missing", reason: expect.any(String) }])
   })
 
   it("shares one save/reply sequence across concurrent callers", async () => {
@@ -196,7 +213,7 @@ describe("handlePermissionResponse", () => {
     "acknowledges %s for an untracked child without an SSE event",
     async (response) => {
       const { fake, messages, replies, permDirs } = ctx({ tracked: ["parent"] })
-      permDirs.set("p1", "/workspace/.kilo/worktrees/feature")
+      fake.recordPermissionDirectory("p1", "/workspace/.kilo/worktrees/feature", "child")
 
       await handlePermissionResponse(fake, "p1", "child", response, [], [])
 
@@ -209,8 +226,8 @@ describe("handlePermissionResponse", () => {
   )
 
   it("uses the recorded SSE directory instead of a stale session fallback", async () => {
-    const { fake, replies, permDirs } = ctx({ tracked: ["s1"] })
-    permDirs.set("p1", "/workspace/.kilo/worktrees/feature")
+    const { fake, replies } = ctx({ tracked: ["s1"] })
+    fake.recordPermissionDirectory("p1", "/workspace/.kilo/worktrees/feature", "s1")
 
     await handlePermissionResponse(fake, "p1", "s1", "once", [], [])
 
@@ -220,8 +237,8 @@ describe("handlePermissionResponse", () => {
   })
 
   it("saves selected rules and replies in the recorded SSE directory", async () => {
-    const { fake, saves, replies, permDirs } = ctx({ tracked: ["s1"] })
-    permDirs.set("p1", "/workspace/.kilo/worktrees/feature")
+    const { fake, saves, replies } = ctx({ tracked: ["s1"] })
+    fake.recordPermissionDirectory("p1", "/workspace/.kilo/worktrees/feature", "s1")
 
     await handlePermissionResponse(fake, "p1", "s1", "reject", ["bun *"], ["rm *"])
 
@@ -239,8 +256,8 @@ describe("handlePermissionResponse", () => {
   })
 
   it("forwards reject feedback as the reply message", async () => {
-    const { fake, replies, permDirs } = ctx({ tracked: ["s1"] })
-    permDirs.set("p1", "/workspace/.kilo/worktrees/feature")
+    const { fake, replies } = ctx({ tracked: ["s1"] })
+    fake.recordPermissionDirectory("p1", "/workspace/.kilo/worktrees/feature", "s1")
 
     await handlePermissionResponse(fake, "p1", "s1", "reject", [], [], "use tabs, not spaces")
 
@@ -260,7 +277,7 @@ describe("handlePermissionResponse", () => {
       cause: { status: 404, body: { name: "NotFoundError" } },
     })
     const { fake, messages, saves, replies, permDirs } = ctx({ tracked: ["s1"], errors: { save: error } })
-    permDirs.set("p1", "/workspace/.kilo/worktrees/feature")
+    fake.recordPermissionDirectory("p1", "/workspace/.kilo/worktrees/feature", "s1")
 
     await handlePermissionResponse(fake, "p1", "s1", "once", ["bun *"], [])
 
@@ -282,7 +299,7 @@ describe("handlePermissionResponse", () => {
       cause: { status: 404, body: { name: "NotFoundError" } },
     })
     const { fake, messages, replies, permDirs } = ctx({ tracked: ["s1"], errors: { reply: error } })
-    permDirs.set("p1", "/workspace/.kilo/worktrees/feature")
+    fake.recordPermissionDirectory("p1", "/workspace/.kilo/worktrees/feature", "s1")
 
     await handlePermissionResponse(fake, "p1", "s1", "once", [], [])
 
@@ -299,7 +316,7 @@ describe("handlePermissionResponse", () => {
     })
     const { fake, messages, permDirs } = ctx({ tracked: ["s1"], errors: { reply: error } })
     const spy = spyOn(console, "error").mockImplementation(() => {})
-    permDirs.set("p1", "/workspace/.kilo/worktrees/feature")
+    fake.recordPermissionDirectory("p1", "/workspace/.kilo/worktrees/feature", "s1")
 
     await handlePermissionResponse(fake, "p1", "s1", "once", [], [])
     spy.mockRestore()
@@ -312,7 +329,7 @@ describe("handlePermissionResponse", () => {
     const error = new Error("The operation was aborted due to timeout")
     const { fake, messages, permDirs, queries } = ctx({ tracked: ["s1"], errors: { save: error } })
     const spy = spyOn(console, "error").mockImplementation(() => {})
-    permDirs.set("p1", "/workspace/.kilo/worktrees/feature")
+    fake.recordPermissionDirectory("p1", "/workspace/.kilo/worktrees/feature", "s1")
 
     await handlePermissionResponse(fake, "p1", "s1", "once", ["bun *"], [])
     spy.mockRestore()
@@ -331,7 +348,7 @@ describe("handlePermissionResponse", () => {
       permsPerDir: { [dir]: [pending("p1", "s1")] },
     })
     const spy = spyOn(console, "error").mockImplementation(() => {})
-    permDirs.set("p1", dir)
+    fake.recordPermissionDirectory("p1", dir, "s1")
 
     await handlePermissionResponse(fake, "p1", "s1", "once", ["bun *"], [])
     spy.mockRestore()
@@ -362,23 +379,30 @@ describe("replyOnce", () => {
     expect(calls).toBe(2)
   })
 
-  it("treats an already resolved request as handled without retrying", async () => {
+  it.each([true, false])("confirms a 404 only when the originating directory shows absence (%s)", async (absent) => {
     let calls = 0
+    const checked: string[] = []
     const client = {
       permission: {
         reply: async () => {
           calls += 1
           throw new Error("Permission request not found: p1", { cause: { status: 404 } })
         },
+        list: async ({ directory }: { directory: string }, { signal }: { signal: AbortSignal }) => {
+          checked.push(directory)
+          expect(signal.aborted).toBe(false)
+          return { data: absent ? [] : [pending("p1", "s1")] }
+        },
       },
     }
     const log = spyOn(console, "error").mockImplementation(() => {})
     try {
-      expect(await replyOnce(client as never, "p1", "/workspace")).toBe(true)
+      expect(await replyOnce(client as never, "p1", "/workspace")).toBe(absent)
     } finally {
       log.mockRestore()
     }
     expect(calls).toBe(1)
+    expect(checked).toEqual(["/workspace"])
   })
 
   it("stops retrying when the caller cancels", async () => {
@@ -434,6 +458,18 @@ describe("recoverablePermissions", () => {
 })
 
 describe("fetchAndSendPendingPermissions", () => {
+  it.each([undefined, "other"])("does not auto-reply without a matching recorded session (%j)", async (sid) => {
+    const { fake, permDirs, replies } = ctx({ tracked: ["s1"] })
+    if (sid) fake.recordPermissionDirectory("p1", "/workspace", sid)
+    else permDirs.set("p1", "/workspace")
+    await sendPermissionRequest(
+      { ...fake, autoApprove: (perm, dir) => replyOnce(fake.client!, perm.id, dir) },
+      pending("p1", "s1"),
+      "/workspace",
+    )
+    expect(replies).toEqual([])
+  })
+
   it.each(["live", "recovery"])(
     "auto-approves %s worktree permissions before showing an approval request",
     async (source) => {
@@ -455,6 +491,7 @@ describe("fetchAndSendPendingPermissions", () => {
         },
       }
 
+      if (source === "live") routed.recordPermissionDirectory("p1", dir, "s1")
       const recovery =
         source === "live"
           ? sendPermissionRequest(routed, pending("p1", "s1"), dir)
@@ -510,7 +547,7 @@ describe("fetchAndSendPendingPermissions", () => {
     const { fake, sdk, messages, queries, permDirs } = ctx({ tracked: ["child"] })
     const snapshot = Promise.withResolvers<Awaited<ReturnType<typeof sdk.permission.list>>>()
     const list = spyOn(sdk.permission, "list").mockImplementationOnce(() => snapshot.promise)
-    permDirs.set("p1", "/workspace")
+    fake.recordPermissionDirectory("p1", "/workspace", "child")
 
     const recovery = fetchAndSendPendingPermissions(fake)
     await handlePermissionResponse(fake, "p1", "child", "once", [], [])
@@ -554,55 +591,37 @@ describe("fetchAndSendPendingPermissions", () => {
     expect(permDirs.get("p1")).toBe("/workspace/.kilo/worktrees/late")
   })
 
-  it("preserves cached routes for directories that fail to list", async () => {
+  it("prunes by each directory's full list, not this panel's eligible permissions", async () => {
     const dirs = new Map([["s1", "/workspace/.kilo/worktrees/failing"]])
     const error = new Error("temporary failure")
-    const { fake, permDirs } = ctx({
+    const { fake, permDirs, messages } = ctx({
       tracked: ["s1"],
       dirs,
+      extra: ["/other"],
+      permsPerDir: { "/workspace": [pending("hidden", "s1")], "/other": [pending("workspace-stale", "s2")] },
       errors: { list: { "/workspace/.kilo/worktrees/failing": error } },
     })
     const spy = spyOn(console, "error").mockImplementation(() => {})
-    permDirs.set("workspace-stale", "/workspace")
-    permDirs.set("worktree-pending", "/workspace/.kilo/worktrees/failing")
+    fake.recordPermissionDirectory("workspace-stale", "/workspace", "s1")
+    fake.recordPermissionDirectory("hidden", "/workspace", "s1")
+    fake.recordPermissionDirectory("worktree-pending", "/workspace/.kilo/worktrees/failing", "s1")
 
-    await fetchAndSendPendingPermissions(fake)
+    await fetchAndSendPendingPermissions({ ...fake, allowsRequest: (_sid, dir) => dir !== "/workspace" })
     spy.mockRestore()
 
+    expect(messages).toEqual([])
+    expect(permDirs.get("hidden")).toBe("/workspace")
     expect(permDirs.has("workspace-stale")).toBe(false)
     expect(permDirs.get("worktree-pending")).toBe("/workspace/.kilo/worktrees/failing")
   })
 
   it("retries a transient list failure during recovery", async () => {
-    const messages: unknown[] = []
-    let calls = 0
-    const client = {
-      permission: {
-        list: async () => {
-          calls += 1
-          if (calls === 1) throw terminated()
-          return { data: [pending("p1", "s1")] }
-        },
-      },
-    }
-    const fake: PermissionContext = {
-      client: client as unknown as PermissionContext["client"],
-      currentSessionId: undefined,
-      trackedSessionIds: new Set(["s1"]),
-      sessionDirectories: new Map(),
-      extraDirectories: () => [],
-      postMessage: (msg) => messages.push(msg),
-      getWorkspaceDirectory: () => "/workspace",
-      recordPermissionDirectory: () => {},
-      getPermissionDirectory: () => undefined,
-      clearPermissionDirectory: () => {},
-      getPermissionRevision: () => 0,
-      prunePermissionDirectories: () => {},
-    }
+    const { fake, sdk, messages } = ctx({ tracked: ["s1"], permsPerDir: { "/workspace": [pending("p1", "s1")] } })
+    const list = spyOn(sdk.permission, "list").mockRejectedValueOnce(terminated())
 
     await fetchAndSendPendingPermissions(fake)
 
-    expect(calls).toBe(2)
+    expect(list).toHaveBeenCalledTimes(2)
     expect(messages).toHaveLength(1)
   })
 
@@ -652,35 +671,8 @@ describe("fetchAndSendPendingPermissions", () => {
   })
 
   it("does nothing when client is null", async () => {
-    const messages: unknown[] = []
-    const permDirs = new Map<string, string>()
-    const fake: PermissionContext = {
-      client: null,
-      currentSessionId: undefined,
-      trackedSessionIds: new Set(["s1"]),
-      sessionDirectories: new Map(),
-      extraDirectories: () => [],
-      postMessage: (msg) => messages.push(msg),
-      getWorkspaceDirectory: () => "/workspace",
-      recordPermissionDirectory: (id, dir) => permDirs.set(id, dir),
-      getPermissionDirectory: (id) => permDirs.get(id),
-      clearPermissionDirectory: (id) => {
-        permDirs.delete(id)
-      },
-      getPermissionRevision: () => 0,
-      prunePermissionDirectories: (active, dirs) => {
-        for (const [key, dir] of permDirs) {
-          if (active.has(key)) {
-            continue
-          }
-          if (dirs && !dirs.has(dir)) {
-            continue
-          }
-          permDirs.delete(key)
-        }
-      },
-    }
-    await fetchAndSendPendingPermissions(fake)
+    const { fake, messages } = ctx({ tracked: ["s1"] })
+    await fetchAndSendPendingPermissions({ ...fake, client: null })
     expect(messages).toHaveLength(0)
   })
 })

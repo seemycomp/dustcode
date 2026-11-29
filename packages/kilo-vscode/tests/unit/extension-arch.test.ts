@@ -337,27 +337,33 @@ describe("Extension — KiloProvider handler wiring", () => {
 
   it("new and restored tabs use shared setup and retain disposal", () => {
     expect(ext).toContain("openKiloInNewTab(context, tabPanels, attach)")
-    for (const name of ["function openKiloInNewTab", '"dustcode.TabPanel"']) {
+    for (const name of ["function openKiloInNewTab", 'registerWebviewPanelSerializer("dustcode.TabPanel"']) {
       const start = ext.indexOf(name)
       expect(start, `${name} must exist`).toBeGreaterThan(-1)
       const body = sliceBlock(ext, start)
       expect(body).toContain("panel.onDidDispose(")
       expect(body).toContain("tabPanels.delete(panel)")
       if (name === "function openKiloInNewTab") {
-        expect(body).toMatch(/const tabProvider = attach\(\s*panel/)
+        const setup = sliceBlock(body, body.indexOf("const tabProvider ="))
+        expect(setup).toMatch(/try \{\s*return attach\(panel\)/)
+        expect(setup).toMatch(/catch \(err\) \{\s*panel\.dispose\(\)\s*throw err/)
         expect(body).toContain("tabProvider.dispose()")
         continue
       }
       const dispose = body.indexOf("panel.onDidDispose(")
-      const resolve = body.indexOf("await agentManagerHost.resolveNativeSession(")
+      const resolve = body.indexOf("await agentManagerHost.resolveNativeScope(binding)")
+      const validate = body.indexOf("scope.validate(id)")
       const cancelled = body.indexOf("if (disposed) return")
       const attach = body.indexOf("owner = attach(")
       expect(resolve).toBeGreaterThan(dispose)
-      expect(cancelled).toBeGreaterThan(resolve)
+      expect(validate).toBeGreaterThan(resolve)
+      expect(cancelled).toBeGreaterThan(validate)
       expect(attach).toBeGreaterThan(cancelled)
       expect(body).toContain("disposed = true")
       expect(body).toContain("owner?.dispose()")
-      expect(body).toContain("resolved.scope")
+      expect(body).toMatch(
+        /owner = attach\(\s*panel,\s*\{ sessionID: id, restore: true,[^}]+\},\s*saved\.directory,\s*resolved\.scope,/,
+      )
     }
   })
 })

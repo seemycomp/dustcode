@@ -23,6 +23,7 @@ function createCtx(existing: ExistingGlobal = { disabled_providers: [] }, merged
   }
 
   const ctx = {
+    current: () => true,
     client: {
       auth: {
         set: async (input: {
@@ -115,6 +116,37 @@ function createSavedProvider() {
 }
 
 describe("disconnectProvider", () => {
+  it.each(["disconnect", "save"])(
+    "does not start a %s write when the project changed during the config read",
+    async (action) => {
+      const { ctx, calls, setCachedConfig } = createCtx()
+      const gate = Promise.withResolvers<{ data: ExistingGlobal }>()
+      let active = true
+      Object.assign(ctx, { current: () => active })
+      ctx.client.global.config.get = (() => gate.promise) as typeof ctx.client.global.config.get
+      const task =
+        action === "disconnect"
+          ? disconnectProvider(ctx, "fixture", "external", null, setCachedConfig)
+          : saveCustomProvider(
+              ctx,
+              "fixture",
+              "external",
+              createSavedProvider(),
+              "fixture-only",
+              true,
+              null,
+              setCachedConfig,
+            )
+      active = false
+      gate.resolve({ data: {} })
+      await task
+      expect(calls.remove).toHaveLength(0)
+      expect(calls.project).toHaveLength(0)
+      expect(calls.config).toHaveLength(0)
+      expect(calls.set).toHaveLength(0)
+    },
+  )
+
   for (const scope of ["global", "project", "both"]) {
     it(`deletes builtin provider config and literal credentials from ${scope} scope`, async () => {
       const global = {

@@ -1097,7 +1097,7 @@ describe("revertPromptState", () => {
   it("returns empty collections for tool-only messages", () => {
     const part: Part = { type: "tool", id: "p1", tool: "bash", state: { status: "running", input: {} } }
     const state = revertPromptState([part])
-    expect(state).toEqual({ text: "", paths: [], sessions: [], images: [], review: [], browser: [] })
+    expect(state).toEqual({ text: "", paths: [], files: [], sessions: [], images: [], review: [], browser: [] })
   })
 
   it("restores browser and review metadata without their formatted prefixes", () => {

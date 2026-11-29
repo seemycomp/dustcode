@@ -34,6 +34,7 @@ describe("createProviderAction", () => {
     action.send(
       {
         type: "connectProvider",
+        scope: "fixture",
         providerID: "openai",
         apiKey: "sk-test",
       },
@@ -70,6 +71,7 @@ describe("createProviderAction", () => {
     action.send(
       {
         type: "authorizeProviderOAuth",
+        scope: "fixture",
         providerID: "anthropic",
         method: 0,
       },
@@ -80,6 +82,7 @@ describe("createProviderAction", () => {
     action.send(
       {
         type: "disconnectProvider",
+        scope: "fixture",
         providerID: "openai",
       },
       {
@@ -114,6 +117,7 @@ describe("createProviderAction", () => {
 
     action.send({
       type: "authorizeProviderOAuth",
+      scope: "fixture",
       providerID: "azure",
       method: 1,
       inputs: { endpointType: "baseURL", baseURL: "https://custom.openai.azure.com/openai" },
@@ -136,6 +140,7 @@ describe("createProviderAction", () => {
     const requestId = action.send(
       {
         type: "saveCustomProvider",
+        scope: "fixture",
         providerID: "myprovider",
         config: {
           name: "My Provider",
@@ -148,7 +153,7 @@ describe("createProviderAction", () => {
       },
     )
 
-    action.clear(requestId)
+    transport.receive({ type: "providersReset", scope: "new-project" })
     transport.receive({
       type: "providerActionError",
       requestId,
@@ -166,7 +171,7 @@ describe("createProviderAction", () => {
     const action = createProviderAction(transport)
     const seen: string[] = []
     const requestId = action.send(
-      { type: "saveCustomProvider", providerID: "custom", config: {} },
+      { type: "saveCustomProvider", scope: "fixture", providerID: "custom", config: {} },
       { onConnected: () => seen.push("saved") },
     )
     transport.receive({ type: "customProviderModelsFetched", requestId, models: [] })
@@ -180,14 +185,14 @@ describe("createProviderAction", () => {
     const action = createProviderAction(transport)
     const seen: string[] = []
     const requestId = action.send(
-      { type: "saveCustomProvider", providerID: "custom", config: {} },
+      { type: "saveCustomProvider", scope: "fixture", providerID: "custom", config: {} },
       { onConnected: () => seen.push("stale"), onError: (message) => seen.push(message.message) },
       { timeout: 10, message: "Save unconfirmed" },
     )
     await Bun.sleep(30)
     expect(seen).toEqual(["Save unconfirmed"])
     const retry = action.send(
-      { type: "saveCustomProvider", providerID: "custom", config: {} },
+      { type: "saveCustomProvider", scope: "fixture", providerID: "custom", config: {} },
       { onConnected: () => seen.push("saved"), onError: () => seen.push("failed") },
       { timeout: 10, message: "Retry expired" },
     )
@@ -210,7 +215,7 @@ describe("createProviderAction", () => {
     const action = createProviderAction(transport)
     const seen: string[] = []
     const requestId = action.send(
-      { type: "authorizeProviderOAuth", providerID: "custom", method: 0 },
+      { type: "authorizeProviderOAuth", scope: "fixture", providerID: "custom", method: 0 },
       { onOAuthReady: () => seen.push("ready"), onError: () => seen.push("expired") },
       { timeout: 10, message: "Save unconfirmed" },
     )
@@ -235,7 +240,7 @@ describe("createProviderAction", () => {
       const action = createProviderAction(transport)
       const seen: string[] = []
       const requestId = action.send(
-        { type: "saveCustomProvider", providerID: "custom", config: {} },
+        { type: "saveCustomProvider", scope: "fixture", providerID: "custom", config: {} },
         { onError: (message) => seen.push(message.message) },
         { timeout: 10, message: "Expired" },
       )

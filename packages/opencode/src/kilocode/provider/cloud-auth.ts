@@ -1,4 +1,5 @@
 import type { Auth } from "@/auth"
+import { isVertexRequest } from "@opencode-ai/core/kilocode/provider-endpoint"
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
@@ -18,24 +19,23 @@ export function bedrockAuth(auth: Auth.Info | undefined) {
   }
 }
 
+function account(key: string) {
+  try {
+    const value: unknown = JSON.parse(key)
+    if (record(value) && value.type === "service_account") return value
+  } catch {
+    return undefined
+  }
+}
+
 export function vertexAuth(auth: Auth.Info | undefined) {
   if (auth?.type !== "api") return
-  const credentials = (() => {
-    try {
-      const parsed = JSON.parse(auth.key)
-      if (!record(parsed) || parsed.type !== "service_account") return
-      if (typeof parsed.client_email !== "string" || !parsed.client_email.trim()) return
-      if (typeof parsed.private_key !== "string" || !parsed.private_key.trim()) return
-      return parsed
-    } catch {
-      return
-    }
-  })()
-  if (!credentials) return
+  const credentials = account(auth.key)
+  if (!credentials || typeof credentials.client_email !== "string" || !credentials.client_email.trim()) return
+  if (typeof credentials.private_key !== "string" || !credentials.private_key.trim()) return
   const project =
     auth.metadata?.project ??
     (typeof credentials.project_id === "string" && credentials.project_id.trim() ? credentials.project_id : undefined)
-  if (!project) return
   return {
     credentials,
     project,
@@ -48,7 +48,7 @@ export function providerKey(providerID: string, auth: Auth.Info) {
   if (providerID === "amazon-bedrock" && auth.metadata?.authType === "accessKey") return
   if (
     providerID === "google-vertex" &&
-    (auth.metadata?.authType === "serviceAccount" || vertexAuth(auth) !== undefined)
+    (auth.metadata?.authType === "serviceAccount" || account(auth.key) !== undefined)
   )
     return
   return auth.key
@@ -96,4 +96,17 @@ export function vertexOptions(providerID: string, npm: string, options: Record<s
 
 export function vertexCredentials(credentials: Record<string, unknown>) {
   return { [VERTEX_CREDENTIALS]: () => credentials }
+}
+
+export function vertexAuthFetch(credentials?: Record<string, unknown>) {
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!isVertexRequest(input)) return fetch(input, init)
+    const { GoogleAuth } = await import("google-auth-library")
+    const auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/cloud-platform"], credentials })
+    const client = await auth.getClient()
+    const token = await client.getAccessToken()
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    headers.set("Authorization", `Bearer ${token.token}`)
+    return fetch(input, { ...init, headers })
+  }
 }

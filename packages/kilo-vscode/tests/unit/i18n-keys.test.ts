@@ -308,7 +308,7 @@ function extractKeys(content: string): Array<{ line: number; key: string }> {
 async function collectFiles(glob: Glob, dir: string): Promise<string[]> {
   const files: string[] = []
   for await (const entry of glob.scan({ cwd: dir, absolute: true })) {
-    files.push(entry)
+    files.push(entry.replaceAll(path.sep, "/"))
   }
   return files
 }

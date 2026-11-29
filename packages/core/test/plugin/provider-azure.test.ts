@@ -1,3 +1,4 @@
+import "@opencode-ai/core/plugin/internal" // kilocode_change - initialize the provider registry before the plugin
 import { AISDK } from "@opencode-ai/core/aisdk"
 import { describe, expect } from "bun:test"
 import type { LanguageModelV3 } from "@ai-sdk/provider"
@@ -140,7 +141,8 @@ describe("AzurePlugin", () => {
     ),
   )
 
-  it.effect("allows configured baseURL without resourceName", () =>
+  // kilocode_change start - validate only Azure settings used to derive an endpoint
+  it.effect("allows configured baseURL without a usable resourceName", () =>
     withEnv({ AZURE_RESOURCE_NAME: undefined }, () =>
       Effect.gen(function* () {
         const plugin = yield* PluginV2.Service
@@ -152,7 +154,7 @@ describe("AzurePlugin", () => {
             api: { id: ModelV2.ID.make("deployment"), type: "aisdk", package: "test-provider" },
           }),
           package: "@ai-sdk/azure",
-          options: { name: "azure", baseURL: "https://proxy.example.com/openai" },
+          options: { name: "azure", baseURL: "https://proxy.example.com/openai", resourceName: "not a name" },
         })
         expect(result.sdk).toBeDefined()
       }),
@@ -171,13 +173,29 @@ describe("AzurePlugin", () => {
               api: { id: ModelV2.ID.make("deployment"), type: "aisdk", package: "test-provider" },
             }),
             package: "@ai-sdk/azure",
-            options: { name: "azure" },
+            options: { name: "azure", baseURL: "  ", resourceName: " " },
           })
           .pipe(Effect.exit)
-        expect(exit._tag).toBe("Failure")
+        expect(String(exit)).toContain("AZURE_RESOURCE_NAME is missing")
       }),
     ),
   )
+
+  it.effect("rejects invalid Azure names for derived endpoints", () =>
+    Effect.gen(function* () {
+      const aisdk = yield* AISDK.Service
+      yield* addPlugin()
+      const exit = yield* aisdk
+        .runSDK({
+          model: ModelV2.Info.empty(ProviderV2.ID.azure, ModelV2.ID.make("deployment")),
+          package: "@ai-sdk/azure",
+          options: { name: "azure", baseURL: " ", resourceName: "not a name" },
+        })
+        .pipe(Effect.exit)
+      expect(String(exit)).toContain("Invalid Azure resource name")
+    }),
+  )
+  // kilocode_change end
 
   it.effect("selects chat only for completion URLs", () =>
     Effect.gen(function* () {

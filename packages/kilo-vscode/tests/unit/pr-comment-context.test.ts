@@ -7,10 +7,12 @@ import { clearContextCache, withContext } from "../../src/agent-manager/pr/pr-co
 import { parseComments } from "../../src/agent-manager/pr/am-pr-utils"
 import { parse, PATCH_LIMIT, preview } from "../../src/shared/pr-comment-preview"
 import { exec } from "../../src/util/process"
+import { binary, integration, timeout } from "../fixtures/git"
 import { prPayload } from "../../webview-ui/agent-manager/pr/pr-comment-payload"
 import { mapRemoteComments } from "../../webview-ui/diff-viewer/remote-comments"
 
 const roots: string[] = []
+const commands: string[] = []
 const original = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`)
 const changed = ["inserted before", ...original.slice(0, 9), "committed replacement", ...original.slice(10)]
 const hunk = "@@ -7,4 +8,4 @@\n line 7\n line 8\n line 9\n-line 10\n+original comment anchor"
@@ -33,7 +35,7 @@ function thread(over: Partial<PRComment> = {}): PRComment {
 }
 
 async function git(dir: string, ...args: string[]) {
-  return (await exec("git", args, { cwd: dir, timeout: 5_000 })).stdout.trim()
+  return (await exec(binary, args, { cwd: dir, timeout: 5_000 })).stdout.trim()
 }
 
 async function commit(dir: string) {
@@ -74,7 +76,8 @@ function options(refs: { base: string; head: string }) {
     repo: { owner: "example", name: "repo" },
     shell: (cmd, args, opts) => {
       calls.push(args)
-      return exec(cmd, args, opts)
+      commands.push(cmd)
+      return exec(binary, args, opts)
     },
     gh: async () => {
       throw new Error("Remote comparison unavailable")
@@ -86,10 +89,11 @@ function options(refs: { base: string; head: string }) {
 beforeEach(clearContextCache)
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  expect(commands.splice(0).filter((cmd) => cmd !== "git")).toEqual([])
 })
 
 describe("committed PR comment context", () => {
-  it("uses the PR merge base and head despite a different HEAD, index, and dirty file", async () => {
+  integration("uses the PR merge base and head despite a different HEAD, index, and dirty file", async () => {
     const refs = await repo()
     await git(refs.dir, "checkout", "--quiet", "--detach", refs.base)
     await writeFile(path.join(refs.dir, "base-only.txt"), "base branch change\n")
@@ -127,7 +131,7 @@ describe("committed PR comment context", () => {
     ).toBe(true)
   })
 
-  it("keeps LEFT coordinates and deduplicates both paths of a rename", async () => {
+  integration("keeps LEFT coordinates and deduplicates both paths of a rename", async () => {
     const refs = await repo(original, changed, true)
     const { opts, calls } = options(refs)
     const items = await withContext(
@@ -152,7 +156,7 @@ describe("committed PR comment context", () => {
     expect(calls.filter((args) => args.includes("--unified=6"))).toHaveLength(1)
   })
 
-  it("invalidates a cached file when the PR revision changes", async () => {
+  integration("invalidates a cached file when the PR revision changes", async () => {
     const refs = await repo()
     const { opts, calls } = options(refs)
     const [before] = await withContext(refs.dir, [thread()], opts)
@@ -168,7 +172,7 @@ describe("committed PR comment context", () => {
     expect(calls.filter((args) => args.includes("--unified=6"))).toHaveLength(2)
   })
 
-  it("keeps outdated, line-less, original-only, and unmatched comments as readable fallbacks", async () => {
+  integration("keeps outdated, line-less, original-only, and unmatched comments as readable fallbacks", async () => {
     const refs = await repo()
     const { opts } = options(refs)
     const parsed = parseComments([
@@ -195,7 +199,7 @@ describe("committed PR comment context", () => {
     expect(items.at(2)).toMatchObject({ line: 11, unmapped: true })
   })
 
-  it("does not expose a truncated or oversized local patch", async () => {
+  integration("does not expose a truncated or oversized local patch", async () => {
     const refs = await repo(["before"], ["x".repeat(PATCH_LIMIT + 1)])
     const { opts } = options(refs)
     const [item] = await withContext(refs.dir, [thread({ line: 1 })], opts)
@@ -204,11 +208,11 @@ describe("committed PR comment context", () => {
     expect(item?.body).toBe(thread().body)
   })
 
-  it("uses only a SHA-pinned complete comparison when local objects are unavailable", async () => {
+  integration("uses only a SHA-pinned complete comparison when local objects are unavailable", async () => {
     const refs = await repo()
     const { opts } = options({ base: refs.base, head: "f".repeat(40) })
     const patch = (
-      await exec("git", ["diff", "--no-ext-diff", "--no-textconv", refs.base, refs.head], { cwd: refs.dir })
+      await exec(binary, ["diff", "--no-ext-diff", "--no-textconv", refs.base, refs.head], { cwd: refs.dir })
     ).stdout
     const counts = parse(patch)!
     const calls: string[][] = []
@@ -252,9 +256,9 @@ describe("committed PR comment context", () => {
     expect(item?.preview).toBeUndefined()
     expect(item?.previewUnavailable).toBe(true)
     expect(item?.body).toBe(thread().body)
-  })
+  }, timeout)
 
-  it("bounds the number of enriched files and total preview bytes", async () => {
+  integration("bounds the number of enriched files and total preview bytes", async () => {
     const refs = await repo()
     const { opts } = options({ base: refs.base, head: "f".repeat(40) })
     const files = Array.from({ length: 33 }, (_, index) => ({
@@ -322,7 +326,7 @@ describe("committed PR comment context", () => {
     expect(mapRemoteComments(items, [source]).outside).toEqual([])
     const [retried] = await withContext(refs.dir, items, options(refs).opts)
     expect(retried?.preview).toBeDefined()
-  })
+  }, timeout)
 })
 
 describe("bounded committed hunk windows", () => {

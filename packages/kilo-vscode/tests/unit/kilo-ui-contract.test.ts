@@ -1,7 +1,7 @@
 import { describe, it, expect } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { fixture } from "../fixtures/run"
+import { prepared } from "../fixtures/render"
 
 const MONOREPO_ROOT = path.resolve(import.meta.dir, "../../../..")
 const BASIC_TOOL_FILE = path.join(MONOREPO_ROOT, "packages/ui/src/components/basic-tool.tsx")
@@ -27,9 +27,7 @@ const TRANSCRIPT_PARTS_FILE = path.join(MONOREPO_ROOT, "packages/kilo-vscode/web
 const CHAT_LAYOUT_FILE = path.join(MONOREPO_ROOT, "packages/kilo-vscode/webview-ui/src/styles/chat-layout.css")
 
 describe("Native tool transcript behavior", () => {
-  it("opens file and diff targets and preserves native tool interactions", async () => {
-    await fixture("native-tool-render")
-  }, 30_000)
+  it("opens file and diff targets and preserves native tool interactions", prepared("native-tool-render"), 30_000)
 })
 
 describe("Assistant Markdown streaming contract (source)", () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect, spyOn } from "bun:test"
+import { describe, test, expect, spyOn } from "bun:test"
 import * as fs from "fs/promises"
 import * as os from "os"
 import * as path from "path"
@@ -14,9 +14,11 @@ import { GitOps, type ExecBufferResult, type ExecResult } from "../../src/agent-
 import { GitStatsSnapshot } from "../../src/agent-manager/git-stats-snapshot"
 import { WorktreeDiffReverter } from "../../src/diff/shared/reverter"
 import { resolveLocalDiffTarget } from "../../src/diff/shared/target"
+import { binary, integration as it, timeout } from "../fixtures/git"
+import { links } from "../fixtures/symlink"
 
 function git(): GitOps {
-  return new GitOps({ log: () => undefined })
+  return new GitOps({ log: () => undefined, binary })
 }
 
 function reverter(ops: GitOps): WorktreeDiffReverter {
@@ -32,7 +34,7 @@ function reverter(ops: GitOps): WorktreeDiffReverter {
 
 function runSync(cwd: string, args: string[]): string {
   const result = Bun.spawnSync({
-    cmd: ["git", ...args],
+    cmd: [binary, "-c", "commit.gpgsign=false", ...args],
     cwd,
     stdout: "pipe",
     stderr: "pipe",
@@ -55,9 +57,7 @@ async function withRepo(run: (dir: string, base: string) => Promise<void>): Prom
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "local-diff-test-"))
   try {
     runSync(dir, ["init", "-b", "main"])
-    runSync(dir, ["config", "user.email", "test@example.com"])
-    runSync(dir, ["config", "user.name", "Test"])
-    runSync(dir, ["config", "commit.gpgsign", "false"])
+    runSync(dir, ["config", "core.autocrlf", "false"])
     // Seed commit so `merge-base HEAD main` resolves.
     await fs.writeFile(path.join(dir, "seed.txt"), "seed\n")
     runSync(dir, ["add", "seed.txt"])
@@ -106,7 +106,7 @@ class RecordingGitOps extends GitOps {
   private held = false
 
   constructor() {
-    super({ log: () => undefined })
+    super({ log: () => undefined, binary })
   }
 
   block(test: (args: string[]) => boolean, wait: Promise<void>, begin: () => void): void {
@@ -153,7 +153,7 @@ async function setup(dir: string, base: string): Promise<void> {
 }
 
 describe("generatedLike", () => {
-  it("matches files in ignored folders", () => {
+  test("matches files in ignored folders", () => {
     expect(generatedLike("node_modules/foo.js")).toBe(true)
     expect(generatedLike("packages/opencode/node_modules/foo/index.js")).toBe(true)
     expect(generatedLike("dist/bundle.js")).toBe(true)
@@ -162,19 +162,19 @@ describe("generatedLike", () => {
     expect(generatedLike("__pycache__/mod.cpython-39.pyc")).toBe(true)
   })
 
-  it("matches files by suffix", () => {
+  test("matches files by suffix", () => {
     expect(generatedLike("src/app.log")).toBe(true)
     expect(generatedLike("something.swp")).toBe(true)
     expect(generatedLike("something.swo")).toBe(true)
     expect(generatedLike("src/module.pyc")).toBe(true)
   })
 
-  it("matches known basenames", () => {
+  test("matches known basenames", () => {
     expect(generatedLike("src/.DS_Store")).toBe(true)
     expect(generatedLike("Thumbs.db")).toBe(true)
   })
 
-  it("matches contained directory segments", () => {
+  test("matches contained directory segments", () => {
     expect(generatedLike("src/logs/app.txt")).toBe(true)
     expect(generatedLike("tmp/foo")).toBe(true)
     expect(generatedLike("a/temp/b")).toBe(true)
@@ -182,13 +182,13 @@ describe("generatedLike", () => {
     expect(generatedLike(".nyc_output/out.json")).toBe(true)
   })
 
-  it("rejects normal source files", () => {
+  test("rejects normal source files", () => {
     expect(generatedLike("src/index.ts")).toBe(false)
     expect(generatedLike("README.md")).toBe(false)
     expect(generatedLike("packages/kilo-vscode/src/extension.ts")).toBe(false)
   })
 
-  it("handles Windows-style separators", () => {
+  test("handles Windows-style separators", () => {
     expect(generatedLike("node_modules\\foo\\bar.js")).toBe(true)
     expect(generatedLike("src\\index.ts")).toBe(false)
   })
@@ -554,39 +554,51 @@ describe("createLocalDiff summary cache", () => {
     })
   })
 
-  it("preserves empty, oversized, binary, and symlink summaries", async () => {
+  it("preserves empty, oversized, and binary summaries", async () => {
     await withRepo(async (dir, base) => {
       await fs.writeFile(path.join(dir, "empty.txt"), "")
       await fs.writeFile(path.join(dir, "large.txt"), Buffer.alloc(1_000_001, 0x61))
       await fs.writeFile(path.join(dir, "large.bin"), Buffer.alloc(1_000_001))
       await fs.writeFile(path.join(dir, "text.bin"), "one\r\ntwo")
-      await fs.symlink("large.bin", path.join(dir, "link.txt"))
-      await fs.symlink("missing", path.join(dir, "broken.txt"))
       const local = createLocalDiff(git())
       const first = await local.summary(dir, base)
       expect(first.map((entry) => [entry.file, entry.additions, entry.summarized])).toEqual([
-        ["broken.txt", 1, true],
         ["empty.txt", 0, true],
         ["large.bin", 0, false],
         ["large.txt", 0, true],
-        ["link.txt", 1, true],
         ["text.bin", 2, true],
       ])
       const read = spyOn(fs, "readFile")
       const probe = spyOn(fs, "open")
-      const link = spyOn(fs, "readlink")
       try {
         expect(await local.summary(dir, base)).toEqual(first)
         expect(read).not.toHaveBeenCalled()
         expect(probe).not.toHaveBeenCalled()
-        expect(link).not.toHaveBeenCalled()
       } finally {
         read.mockRestore()
         probe.mockRestore()
-        link.mockRestore()
       }
     })
   })
+  test.skipIf(!links)("caches link text for file and dangling symlink summaries", async () => {
+    await withRepo(async (dir, base) => {
+      await fs.symlink("seed.txt", path.join(dir, "link.txt"), "file")
+      await fs.symlink("missing", path.join(dir, "broken.txt"), "file")
+      const local = createLocalDiff(git())
+      const first = await local.summary(dir, base)
+      expect(first.map((entry) => [entry.file, entry.additions, entry.summarized])).toEqual([
+        ["broken.txt", 1, true],
+        ["link.txt", 1, true],
+      ])
+      const read = spyOn(fs, "readlink")
+      try {
+        expect(await local.summary(dir, base)).toEqual(first)
+        expect(read).not.toHaveBeenCalled()
+      } finally {
+        read.mockRestore()
+      }
+    })
+  }, timeout)
 })
 
 describe("diffFile", () => {

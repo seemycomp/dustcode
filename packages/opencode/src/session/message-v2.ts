@@ -680,14 +680,14 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
     }
     if (msg.info.role === "user" && completed.has(msg.info.id) && msg.parts.some((part) => part.type === "compaction"))
       break
-    if (msg.info.role === "assistant" && msg.info.summary && msg.info.finish && !msg.info.error)
-      completed.add(msg.info.parentID)
+    if (KiloSessionMessageOrder.completedSummary(msg.info)) completed.add(msg.info.parentID) // kilocode_change
   }
   result.reverse()
   KiloSessionMessageOrder.annotate(result) // kilocode_change - preserve chronology before retained-tail projection
   const compactionIndex = result.findLastIndex(
     (msg) =>
       msg.info.role === "user" &&
+      completed.has(msg.info.id) && // kilocode_change - an incomplete attempt may still carry a stored tail anchor
       msg.parts.some((item): item is CompactionPart => item.type === "compaction" && item.tail_start_id !== undefined),
   )
   const compaction = result[compactionIndex]
@@ -698,8 +698,7 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
     ? result.findIndex(
         (msg, index) =>
           index > compactionIndex &&
-          msg.info.role === "assistant" &&
-          msg.info.summary &&
+          KiloSessionMessageOrder.completedSummary(msg.info) && // kilocode_change
           msg.info.parentID === compaction.info.id,
       )
     : -1

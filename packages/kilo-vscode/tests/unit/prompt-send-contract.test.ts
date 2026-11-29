@@ -219,9 +219,7 @@ describe("handleSessionDeleted draft cleanup contract", () => {
   })
 
   it("removes the deleted id from the loaded Set so cascade/external deletes free the marker", () => {
-    // The user-initiated deleteSession() path prunes loaded optimistically, but
-    // cascade deletes and external CLI/TUI deletes only come through
-    // handleSessionDeleted. Without this, those ids stay in loaded until reload.
+    // All confirmed deletions must release the loaded marker, including external deletes.
     const body = extractFunctionBody(source, "handleSessionDeleted")
     expect(body).toMatch(
       /setLoaded\(\s*\(prev\)\s*=>\s*\{[\s\S]*?prev\.has\(sessionID\)[\s\S]*?next\.delete\(sessionID\)[\s\S]*?\}\)/,
@@ -253,6 +251,7 @@ describe("handleSessionDeleted draft cleanup contract", () => {
 
 describe("KiloProvider pruneDeletedSession contract", () => {
   const source = readFile(KILOPROVIDER_FILE)
+  const body = source.match(/private pruneDeletedSession\([^)]*\): void \{([\s\S]*?)\n  \}/)?.[1] ?? ""
 
   it("drops sessionStatusMap entries alongside the other per-session caches", () => {
     // sessionStatusMap is the source of truth for the destructive-config busy-session
@@ -260,10 +259,8 @@ describe("KiloProvider pruneDeletedSession contract", () => {
     // Settings panel). Without this prune, deleted sessions stay marked as
     // busy/retry/etc. until provider dispose, suppressing the "you have a busy session"
     // warning for the new current session.
-    const match = source.match(/pruneDeletedSession\(sessionID: string\): void \{([\s\S]*?)\n  \}/)
-    expect(match).not.toBeNull()
-    expect(match![1]).toContain("this.removedSessionIds.add(sessionID)")
-    expect(match![1]).toContain("this.sessionStatusMap.delete(sessionID)")
+    expect(body).toContain("this.removedSessionIds.add(sessionID)")
+    expect(body).toContain("this.sessionStatusMap.delete(sessionID)")
     expect(source).toContain("if (this.removedSessionIds.has(sid)) return")
   })
 
@@ -274,20 +271,15 @@ describe("KiloProvider pruneDeletedSession contract", () => {
     // the backend has already deleted. The user-initiated delete path
     // (handleDeleteSession) does this clearing after the prune; pruneDeletedSession
     // itself must do the same so the SSE path is symmetric.
-    const match = source.match(/pruneDeletedSession\(sessionID: string\): void \{([\s\S]*?)\n  \}/)
-    expect(match).not.toBeNull()
-    expect(match![1]).toMatch(
-      /if \(this\.currentSession\?\.id === sessionID\)\s*\{[\s\S]*?this\.contextSessionID = undefined[\s\S]*?this\.setCurrentSession\(null\)/,
-    )
+    expect(body).toContain("if (this.contextSessionID === sessionID) this.contextSessionID = undefined")
+    expect(body).toMatch(/if \(this\.currentSession\?\.id === sessionID\)\s*\{\s*this\.setCurrentSession\(null\)/)
   })
 
   it("unfocuses the streams when the deleted id matches the focused session", () => {
     // Without this, connectionService still reports the deleted id to the
     // backend as visible, and focusSession() never clears the visible
     // registration for this instance.
-    const match = source.match(/pruneDeletedSession\(sessionID: string\): void \{([\s\S]*?)\n  \}/)
-    expect(match).not.toBeNull()
-    expect(match![1]).toMatch(/if \(this\.streams\.focused === sessionID\) this\.focusSession\(undefined\)/)
+    expect(body).toMatch(/if \(this\.streams\.focused === sessionID\) this\.focusSession\(undefined\)/)
   })
 })
 
@@ -467,10 +459,10 @@ describe("SessionContext userClearedSession contract", () => {
     expect(body).toMatch(/setUserClearedSession\(true\)/)
   })
 
-  it("deleteSession sets the flag when deleting the current or draft session", () => {
-    // User clicking Delete on their current/draft session is morally the
-    // same as New Task — both land in :new without wanting a stale restore.
-    const body = extractFunctionBody(source, "deleteSession")
+  it("leaves the draft alone until the host confirms deletion of the current or draft session", () => {
+    expect(extractFunctionBody(source, "deleteSession")).not.toContain("setUserClearedSession")
+    expect(source).toMatch(/case "sessionDeleted":\s*confirmSessionDeleted\(message\.sessionID, message\.projectId\)/)
+    const body = extractFunctionBody(source, "confirmSessionDeleted")
     expect(body).toMatch(
       /if \(id === currentSessionID\(\) \|\| id === draftSessionID\(\)\) setUserClearedSession\(true\)/,
     )

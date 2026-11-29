@@ -108,7 +108,7 @@ export const ServerProvider: ParentComponent = (props) => {
           if (message.languageOverride) {
             setLanguageOverride(message.languageOverride)
           }
-          if (message.workspaceDirectory) {
+          if (message.workspaceDirectory !== undefined) {
             setWorkspaceDirectory(message.workspaceDirectory)
           }
           break

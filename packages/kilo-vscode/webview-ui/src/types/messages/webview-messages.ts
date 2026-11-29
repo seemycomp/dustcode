@@ -274,6 +274,7 @@ export interface SelectSourceRequest {
 
 export interface RequestProvidersMessage {
   type: "requestProviders"
+  refresh?: boolean
 }
 
 export interface CompactRequest {
@@ -1609,6 +1610,7 @@ export interface RequestRemoteStatusMessage {
 
 export interface ConnectProviderMessage {
   type: "connectProvider"
+  scope: string
   requestId: string
   providerID: string
   apiKey: string
@@ -1617,6 +1619,7 @@ export interface ConnectProviderMessage {
 
 export interface AuthorizeProviderOAuthMessage {
   type: "authorizeProviderOAuth"
+  scope: string
   requestId: string
   providerID: string
   method: number
@@ -1625,6 +1628,7 @@ export interface AuthorizeProviderOAuthMessage {
 
 export interface CompleteProviderOAuthMessage {
   type: "completeProviderOAuth"
+  scope: string
   requestId: string
   providerID: string
   method: number
@@ -1633,12 +1637,14 @@ export interface CompleteProviderOAuthMessage {
 
 export interface DisconnectProviderMessage {
   type: "disconnectProvider"
+  scope: string
   requestId: string
   providerID: string
 }
 
 export interface SaveCustomProviderMessage {
   type: "saveCustomProvider"
+  scope: string
   requestId: string
   providerID: string
   config: ProviderConfig
@@ -1648,6 +1654,7 @@ export interface SaveCustomProviderMessage {
 
 export interface FetchCustomProviderModelsMessage {
   type: "fetchCustomProviderModels"
+  scope: string
   requestId: string
   baseURL: string
   apiKey?: string
@@ -1663,6 +1670,7 @@ export interface FetchCustomProviderModelsMessage {
 
 export interface TestCustomProviderModelMessage {
   type: "testCustomProviderModel"
+  scope: string
   requestId: string
   npm: import("../../../../src/shared/provider-model").CustomProviderPackage
   baseURL: string

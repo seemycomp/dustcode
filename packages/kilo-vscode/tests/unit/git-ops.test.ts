@@ -4,6 +4,7 @@ import * as os from "os"
 import * as nodePath from "path"
 import { GitOps, parseConflictPaths } from "../../src/agent-manager/GitOps"
 import { Semaphore } from "../../src/agent-manager/semaphore"
+import { binary, timeout } from "../fixtures/git"
 
 function ops(handler: (args: string[], cwd: string) => Promise<string>, semaphore?: Semaphore): GitOps {
   return new GitOps({ log: () => undefined, runGit: handler, semaphore })
@@ -15,7 +16,7 @@ function sleep(ms: number): Promise<void> {
 
 function runGit(cwd: string, args: string[]): string {
   const result = Bun.spawnSync({
-    cmd: ["git", ...args],
+    cmd: [binary, ...args],
     cwd,
     stderr: "pipe",
     stdout: "pipe",
@@ -48,18 +49,18 @@ describe("GitOps", () => {
         log: () => undefined,
         binary: async () => {
           calls++
-          return "git"
+          return binary
         },
       })
 
       expect(await fs.realpath(await git.root(cwd))).toBe(await fs.realpath(cwd))
       expect(calls).toBe(1)
     })
-  })
+  }, timeout)
 
   it("passes stdin to binary Git commands without decoding their output", async () => {
     await withRepo(async (cwd) => {
-      const git = new GitOps({ log: () => undefined, binary: async () => "git" })
+      const git = new GitOps({ log: () => undefined, binary: async () => binary })
       const value = "before\u0000after"
       const object = await git.execGit(["hash-object", "-w", "--stdin"], cwd, { stdin: value })
       const result = await git.execGitBuffer(["cat-file", "--batch"], cwd, {
@@ -69,7 +70,7 @@ describe("GitOps", () => {
       expect(result.stdout.includes(Buffer.from(value))).toBe(true)
       git.dispose()
     })
-  })
+  }, timeout)
 
   it("uses an explicit Git executable path with spaces", async () => {
     await withRepo(async (cwd) => {
@@ -88,7 +89,7 @@ describe("GitOps", () => {
         await fs.rm(dir, { recursive: true, force: true })
       }
     })
-  })
+  }, timeout)
 
   it("does not hold a semaphore slot while resolving Git", async () => {
     const semaphore = new Semaphore(1)
@@ -129,7 +130,7 @@ describe("GitOps", () => {
         binary: async () => {
           calls++
           if (calls === 1) throw new Error("transient resolution failure")
-          return "git"
+          return binary
         },
       })
 
@@ -137,7 +138,7 @@ describe("GitOps", () => {
       expect(await fs.realpath(await git.root(cwd))).toBe(await fs.realpath(cwd))
       expect(calls).toBe(2)
     })
-  })
+  }, timeout)
 
   describe("currentBranch", () => {
     it("returns the current branch name", async () => {
@@ -377,7 +378,7 @@ describe("GitOps", () => {
   describe("buildWorktreePatch", () => {
     it("includes tracked and untracked changes", async () => {
       await withRepo(async (cwd) => {
-        const git = new GitOps({ log: () => undefined })
+        const git = new GitOps({ log: () => undefined, binary })
         await fs.writeFile(nodePath.join(cwd, "a.txt"), "one\n", "utf8")
         await fs.writeFile(nodePath.join(cwd, "b.txt"), "one\n", "utf8")
         runGit(cwd, ["add", "-A"])
@@ -394,11 +395,11 @@ describe("GitOps", () => {
         expect(patch).toContain("a/b.txt")
         expect(patch).toContain("a/c.txt")
       })
-    })
+    }, timeout)
 
     it("limits patch to selected files", async () => {
       await withRepo(async (cwd) => {
-        const git = new GitOps({ log: () => undefined })
+        const git = new GitOps({ log: () => undefined, binary })
         await fs.writeFile(nodePath.join(cwd, "a.txt"), "one\n", "utf8")
         await fs.writeFile(nodePath.join(cwd, "b.txt"), "one\n", "utf8")
         runGit(cwd, ["add", "-A"])
@@ -415,11 +416,11 @@ describe("GitOps", () => {
         expect(patch).toContain("a/c.txt")
         expect(patch).not.toContain("a/b.txt")
       })
-    })
+    }, timeout)
 
     it("filters absolute paths and .. traversal from selectedFiles", async () => {
       await withRepo(async (cwd) => {
-        const git = new GitOps({ log: () => undefined })
+        const git = new GitOps({ log: () => undefined, binary })
         await fs.writeFile(nodePath.join(cwd, "a.txt"), "one\n", "utf8")
         await fs.writeFile(nodePath.join(cwd, "b.txt"), "one\n", "utf8")
         runGit(cwd, ["add", "-A"])
@@ -436,13 +437,13 @@ describe("GitOps", () => {
         expect(patch).not.toContain("passwd")
         expect(patch).not.toContain("secret")
       })
-    })
+    }, timeout)
   })
 
   describe("checkApplyPatch", () => {
     it("returns ok for a clean patch", async () => {
       await withRepo(async (cwd) => {
-        const git = new GitOps({ log: () => undefined })
+        const git = new GitOps({ log: () => undefined, binary })
         await fs.writeFile(nodePath.join(cwd, "a.txt"), "one\n", "utf8")
         runGit(cwd, ["add", "-A"])
         runGit(cwd, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init"])
@@ -456,7 +457,7 @@ describe("GitOps", () => {
         const result = await git.checkApplyPatch(cwd, patch)
         expect(result.ok).toBe(true)
       })
-    })
+    }, timeout)
 
     it("returns not-ok for an empty patch", async () => {
       const git = new GitOps({ log: () => undefined })
@@ -498,7 +499,8 @@ describe("GitOps", () => {
   describe("applyPatch", () => {
     it("applies changes to the working tree", async () => {
       await withRepo(async (cwd) => {
-        const git = new GitOps({ log: () => undefined })
+        const git = new GitOps({ log: () => undefined, binary })
+        runGit(cwd, ["config", "core.autocrlf", "false"])
         await fs.writeFile(nodePath.join(cwd, "a.txt"), "one\n", "utf8")
         runGit(cwd, ["add", "-A"])
         runGit(cwd, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init"])
@@ -514,7 +516,7 @@ describe("GitOps", () => {
         const content = await fs.readFile(nodePath.join(cwd, "a.txt"), "utf8")
         expect(content).toBe("two\n")
       })
-    })
+    }, timeout)
 
     it("returns empty patch as success", async () => {
       const git = new GitOps({ log: () => undefined })
@@ -525,7 +527,7 @@ describe("GitOps", () => {
 
     it("returns conflicts when applying a conflicting patch", async () => {
       await withRepo(async (cwd) => {
-        const git = new GitOps({ log: () => undefined })
+        const git = new GitOps({ log: () => undefined, binary })
         await fs.writeFile(nodePath.join(cwd, "a.txt"), "line1\nline2\nline3\n", "utf8")
         runGit(cwd, ["add", "-A"])
         runGit(cwd, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init"])
@@ -542,7 +544,7 @@ describe("GitOps", () => {
         expect(result.ok).toBe(false)
         expect(result.conflicts.length).toBeGreaterThan(0)
       })
-    })
+    }, timeout)
   })
 
   describe("workingTreeStats", () => {
@@ -790,7 +792,7 @@ describe("GitOps conflicts", () => {
       runGit(cwd, ["commit", "-am", "main"])
       const base = runGit(cwd, ["rev-parse", "HEAD"])
 
-      const git = new GitOps({ log: () => undefined })
+      const git = new GitOps({ log: () => undefined, binary })
       expect(await git.conflicts(cwd, "origin", base, head)).toEqual(["a.txt"])
       expect(await git.conflicts(cwd, "origin", base, head)).toEqual(["a.txt"])
       expect((git as unknown as { conflictCache: Map<string, unknown> }).conflictCache.size).toBe(1)
@@ -799,5 +801,5 @@ describe("GitOps conflicts", () => {
       git.dispose()
       expect((git as unknown as { conflictCache: Map<string, unknown> }).conflictCache.size).toBe(0)
     })
-  })
+  }, timeout)
 })

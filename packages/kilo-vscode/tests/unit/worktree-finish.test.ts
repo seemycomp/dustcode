@@ -1,8 +1,4 @@
 import { it } from "bun:test"
-import { fixture } from "../fixtures/run"
+import { prepared } from "../fixtures/render"
 
-it(
-  "requires explicit worktree confirmation and preserves activity and dismissal",
-  () => fixture("worktree-finish"),
-  30_000,
-)
+it("requires explicit worktree confirmation and preserves activity and dismissal", prepared("worktree-finish"), 15_000)

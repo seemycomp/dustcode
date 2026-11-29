@@ -17,7 +17,7 @@ describe("AnacondaDesktopBridge", () => {
     let refreshed = false
     const bridge = new AnacondaDesktopBridge()
     await bridge.handle(
-      { type: "anacondaDesktopSync", requestId: "sync", acknowledgeToolLimitations: true },
+      { type: "anacondaDesktopSync", scope: "fixture", requestId: "sync", acknowledgeToolLimitations: true },
       {
         client: {
           anacondaDesktop: {
@@ -56,7 +56,7 @@ describe("AnacondaDesktopBridge", () => {
       refresh: async () => {},
       error: String,
     }
-    const request = bridge.handle({ type: "anacondaDesktopStatus", requestId: "request" }, ctx)
+    const request = bridge.handle({ type: "anacondaDesktopStatus", scope: "fixture", requestId: "request" }, ctx)
 
     await bridge.handle({ type: "cancelAnacondaDesktopRequest", requestId: "request" }, ctx)
     await request
@@ -83,7 +83,7 @@ it("correlates results and cancels pending webview requests", () => {
   const action = createAnacondaDesktopAction(vscode)
   const seen: string[] = []
   const requestId = action.send(
-    { type: "anacondaDesktopStatus" },
+    { type: "anacondaDesktopStatus", scope: "fixture" },
     { onStatus: (message) => seen.push(message.status.type) },
   )
 
@@ -92,7 +92,7 @@ it("correlates results and cancels pending webview requests", () => {
     requestId,
     status: { type: "no-running-server", downloadedModels: 1 },
   })
-  const cancelled = action.send({ type: "anacondaDesktopOpen" })
+  const cancelled = action.send({ type: "anacondaDesktopOpen", scope: "fixture" })
   action.clear(cancelled)
 
   expect(seen).toEqual(["no-running-server"])

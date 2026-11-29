@@ -9,7 +9,7 @@ import type { ProviderAuthAuthorization, ProviderAuthMethod } from "@kilocode/sd
 import { Component, For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "../../context/language"
-import { useProvider } from "../../context/provider"
+import { bindProviderDialog, useProvider } from "../../context/provider"
 import { useVSCode } from "../../context/vscode"
 import { createProviderAction } from "../../utils/provider-action"
 import {
@@ -58,6 +58,7 @@ const ProviderConnectDialog: Component<ProviderConnectDialogProps> = (props) => 
   const dialog = useDialog()
   const language = useLanguage()
   const provider = useProvider()
+  const scope = bindProviderDialog(provider.scope, dialog)
   const vscode = useVSCode()
   const action = createProviderAction(vscode)
 
@@ -340,6 +341,7 @@ const ProviderConnectDialog: Component<ProviderConnectDialogProps> = (props) => 
     action.send(
       {
         type: "authorizeProviderOAuth",
+        scope,
         providerID: props.providerID,
         method: index,
         inputs,
@@ -387,6 +389,7 @@ const ProviderConnectDialog: Component<ProviderConnectDialogProps> = (props) => 
     action.send(
       {
         type: "connectProvider",
+        scope,
         providerID: props.providerID,
         apiKey,
         metadata,
@@ -412,6 +415,7 @@ const ProviderConnectDialog: Component<ProviderConnectDialogProps> = (props) => 
     action.send(
       {
         type: "completeProviderOAuth",
+        scope,
         providerID: props.providerID,
         method: index,
         code,

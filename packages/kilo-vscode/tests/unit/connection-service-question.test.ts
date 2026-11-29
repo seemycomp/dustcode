@@ -21,7 +21,7 @@ describe("KiloConnectionService permission routing", () => {
 
     service.clearPermissionDirectory("per_test")
     expect(service.getPermissionRevision()).toBe(3)
-    service.recordPermissionDirectory("per_stale", "/tmp/worktree")
+    service.recordPermissionDirectory("per_stale", "/tmp/worktree", "ses_child")
     service.prunePermissionDirectories(new Set(), new Set(["/tmp/worktree"]))
     expect(service.getPermissionDirectory("per_stale")).toBeUndefined()
     expect(service.getPermissionRevision()).toBe(4)
@@ -72,6 +72,19 @@ describe("KiloConnectionService permission routing", () => {
 })
 
 describe("KiloConnectionService question routing", () => {
+  test.each([undefined, "global", "relative"])("does not record non-project SSE origins (%j)", (directory) => {
+    const service = new KiloConnectionService({} as ConstructorParameters<typeof KiloConnectionService>[0])
+    const handler = service as unknown as {
+      handleQuestionEvent(event: unknown, directory?: string): void
+      handlePermissionEvent(event: unknown, directory?: string): void
+    }
+    const properties = { id: "request", sessionID: "session" }
+    handler.handleQuestionEvent({ type: "question.asked", properties }, directory)
+    handler.handlePermissionEvent({ type: "permission.asked", properties }, directory)
+    expect(service.getQuestionDirectory("request")).toBeUndefined()
+    expect(service.getPermissionDirectory("request")).toBeUndefined()
+  })
+
   test.each([undefined, { _tag: "NotFound" }])("invalidates recovery after draining (%j)", async (error) => {
     const service = new KiloConnectionService({} as any)
     const client = {
@@ -92,7 +105,7 @@ describe("KiloConnectionService question routing", () => {
 
     ;(service as any).client = client
     ;(service as any).directoryProviders.add(() => ["/tmp/workspace"])
-    service.recordQuestionDirectory("que_test", "/tmp/workspace")
+    service.recordQuestionDirectory("que_test", "/tmp/workspace", "ses_test")
     const revisions: number[] = []
     service.onClearPendingPrompts(() => revisions.push(service.getQuestionRevision()))
 
@@ -113,6 +126,7 @@ describe("KiloConnectionService question routing", () => {
       "/tmp/worktree",
     )
     expect(service.getQuestionDirectory("que_test")).toBe("/tmp/worktree")
+    expect(service.getQuestionSession("que_test")).toBe("ses_test")
     expect(service.getQuestionRevision()).toBe(1)
 
     handler.handleQuestionEvent({
@@ -120,9 +134,10 @@ describe("KiloConnectionService question routing", () => {
       properties: { requestID: "que_test", sessionID: "ses_test", answers: [] },
     })
     expect(service.getQuestionDirectory("que_test")).toBeUndefined()
+    expect(service.getQuestionSession("que_test")).toBeUndefined()
     expect(service.getQuestionRevision()).toBe(2)
 
-    service.recordQuestionDirectory("que_rejected", "/tmp/worktree")
+    service.recordQuestionDirectory("que_rejected", "/tmp/worktree", "ses_test")
     handler.handleQuestionEvent({
       type: "question.rejected",
       properties: { requestID: "que_rejected", sessionID: "ses_test" },
@@ -133,9 +148,9 @@ describe("KiloConnectionService question routing", () => {
 
   test("prunes stale origins only for successfully scanned directories", () => {
     const service = new KiloConnectionService({} as any)
-    service.recordQuestionDirectory("que_active", "/tmp/scanned")
-    service.recordQuestionDirectory("que_stale", "/tmp/scanned")
-    service.recordQuestionDirectory("que_unknown", "/tmp/failed")
+    service.recordQuestionDirectory("que_active", "/tmp/scanned", "ses_test")
+    service.recordQuestionDirectory("que_stale", "/tmp/scanned", "ses_test")
+    service.recordQuestionDirectory("que_unknown", "/tmp/failed", "ses_test")
 
     service.pruneQuestionDirectories(new Set(["que_active"]), new Set(["/tmp/scanned"]))
 

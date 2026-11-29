@@ -490,7 +490,14 @@ function normalizeAbsolutePath(input: string): string {
 
 /** Whether `abs` is the workspace root or lives under it (both already normalized). */
 function isInsideWorkspace(abs: string, dir: string): boolean {
-  return abs === dir || abs.startsWith(`${dir}/`)
+  return abs === dir || abs.startsWith(dir.endsWith("/") ? dir : `${dir}/`)
+}
+
+export function attachmentDirectory(dir: string | undefined) {
+  if (!dir || !isAbsolutePath(dir)) return undefined
+  const normalized = normalizeAbsolutePath(dir.replaceAll("\\", "/"))
+  if (normalized.startsWith("//") && !/^\/\/[^/]+\/[^/]+/.test(normalized)) return undefined
+  return normalized
 }
 
 /**
@@ -516,12 +523,14 @@ export function buildFileAttachments(
   workspaceDir: string,
 ): FileAttachment[] {
   const result: FileAttachment[] = []
-  const dir = normalizeAbsolutePath(workspaceDir.replaceAll("\\", "/")).replace(/\/+$/, "")
-  for (const path of mentionedPaths) {
+  const dir = attachmentDirectory(workspaceDir)
+  if (!dir) return result
+  for (const path of syncMentionedPaths(mentionedPaths, text)) {
     const token = `@${path}`
     const idx = text.indexOf(token)
     if (idx !== -1) {
-      const raw = isAbsolutePath(path) ? path.replaceAll("\\", "/") : `${dir}/${path}`
+      const file = path.replaceAll("\\", "/")
+      const raw = isAbsolutePath(file) ? file : `${dir.endsWith("/") ? dir : `${dir}/`}${file}`
       const abs = normalizeAbsolutePath(raw)
       if (!isInsideWorkspace(abs, dir)) continue
       const url = new URL("file://")
@@ -534,7 +543,9 @@ export function buildFileAttachments(
       // space and get decoded back to "100 real.txt" server-side. Other
       // non-ASCII characters are encoded correctly by the URL class, so only
       // "%" and " " need this explicit treatment.
-      url.pathname = (abs.startsWith("/") ? abs : `/${abs}`).replace(/%/g, "%25").replace(/ /g, "%20")
+      const unc = abs.match(/^\/\/([^/]+)(\/.*)$/)
+      if (unc) url.hostname = unc[1]!
+      url.pathname = (unc?.[2] ?? (abs.startsWith("/") ? abs : `/${abs}`)).replace(/%/g, "%25").replace(/ /g, "%20")
       result.push({
         mime: "text/plain",
         url: url.href,

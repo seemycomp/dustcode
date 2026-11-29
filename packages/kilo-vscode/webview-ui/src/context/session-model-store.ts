@@ -84,6 +84,16 @@ export function getSelected(
   return resolveModel(env, agentName, getPick(store, sessionID, agentName), store.recentModels)
 }
 
+/** Carry the visible model on a manual mode switch without recording a new model pick in recents. */
+export function getCarriedModel(store: ModelStore, env: ResolveEnv, scope: string, from: string, to: string) {
+  if (from === to) return
+  const model = getSelected(store, env, scope, from)
+  if (!model) return
+  const next = getSelected(store, env, scope, to)
+  if (next?.providerID === model.providerID && next.modelID === model.modelID) return
+  return model
+}
+
 /** Returns the effective model for an agent outside any pick scope. */
 export function getAgentModel(store: ModelStore, env: ResolveEnv, agentName: string): ModelSelection | null {
   return resolveModel(env, agentName, undefined, store.recentModels)

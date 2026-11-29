@@ -191,6 +191,18 @@ const apiError = new MessageV2.APIError({
 }).toObject() as MessageV2.Assistant["error"]
 
 describe("KiloSessionPrompt.hasCompletedSummary", () => {
+  test.each(["length", "error"])("a stored %s finish without an error object does not replace history", (finish) => {
+    const msgs = [
+      user("msg_original"),
+      user("msg_tail"),
+      user("msg_marker", [compactionPart("msg_marker", "msg_tail")]),
+      assistant("msg_partial", "msg_marker", [textPart("msg_partial", "partial summary")], { summary: true, finish }),
+    ]
+    expect(MessageV2.filterCompacted([...msgs].reverse())).toEqual(msgs)
+    expect(KiloSessionPrompt.trimBeforeLastSummary(msgs)).toBe(msgs)
+    expect(KiloSessionPrompt.hasCompletedSummary(msgs)).toBe(false)
+  })
+
   test("returns false for empty array", () => {
     expect(KiloSessionPrompt.hasCompletedSummary([])).toBe(false)
   })

@@ -8,6 +8,7 @@ import { canonicalizePath } from "../../src/agent-manager/project/paths"
 import { commit, configure, create, identity, initialize, inspect } from "../../src/agent-manager/project/prepare"
 import { validName } from "../../src/agent-manager/project/validation"
 import { deadline } from "../fixtures/deadline"
+import { binary } from "../fixtures/git"
 
 let dir: string
 let env: NodeJS.ProcessEnv
@@ -17,8 +18,13 @@ const original = factory.simpleGit
 let controller: AbortController
 let spawn: ReturnType<typeof spyOn<typeof factory, "simpleGit">>
 
-function owned<T extends unknown[]>(run: (...args: T) => Promise<void>, ms = 4_000) {
-  return (...args: T) => {
+// Keep cancellation ahead of Bun's timeout, including on Windows where the
+// longer worktree cases launch dozens of git.exe processes per operation.
+const short = process.platform === "win32" ? 12_000 : 4_000
+const long = process.platform === "win32" ? 60_000 : 25_000
+
+function owned<T extends unknown[]>(run: (...args: T) => Promise<void>, ms = short) {
+  const operation = (...args: T) => {
     const pending = deadline(
       () => run(...args),
       () => {
@@ -35,6 +41,7 @@ function owned<T extends unknown[]>(run: (...args: T) => Promise<void>, ms = 4_0
     )
     return pending
   }
+  return [operation, ms + (ms === short ? 1_000 : 5_000)] as const
 }
 
 beforeEach(async () => {
@@ -51,7 +58,7 @@ beforeEach(async () => {
   await fs.writeFile(config, "[init]\n\tdefaultBranch = onboarding\n[commit]\n\tgpgsign = false\n")
   process.env.GIT_CONFIG_GLOBAL = config
   process.env.GIT_CONFIG_NOSYSTEM = "1"
-  git = new GitOps({ log: () => {} })
+  git = new GitOps({ log: () => {}, binary })
 })
 
 afterEach(async () => {
@@ -82,7 +89,7 @@ async function project() {
 describe("project preparation", () => {
   it(
     "creates an unborn repository, honors the branch preference, and enables its first managed worktree",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       expect(root).toBe(canonicalizePath(path.join(dir, "project")))
       expect(await inspect(root, git)).toEqual({ root, empty: true })
@@ -95,13 +102,12 @@ describe("project preparation", () => {
       const worktree = await manager.createWorktree({ branchName: "first", baseBranch: "onboarding" })
       expect(await inspect(worktree.path, git)).toEqual({ root, empty: false })
       expect(await run(worktree.path, "rev-parse", "HEAD")).toBe(await run(root, "rev-parse", "HEAD"))
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "preserves staged, unstaged, and untracked files and the real index byte for byte",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       await fs.writeFile(path.join(root, "staged.txt"), "staged content")
       await run(root, "add", "staged.txt")
@@ -114,8 +120,7 @@ describe("project preparation", () => {
       expect(await run(root, "show", ":staged.txt")).toBe("staged content")
       expect(await fs.readFile(path.join(root, "staged.txt"), "utf8")).toBe("unstaged content")
       expect(await run(root, "status", "--porcelain")).toBe("AM staged.txt\n?? untracked.txt")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it("reports a missing Git binary instead of a raw spawn error", async () => {
@@ -125,7 +130,7 @@ describe("project preparation", () => {
 
   it(
     "treats a Git name with only disallowed characters as missing identity",
-    owned(async () => {
+    ...owned(async () => {
       const { root } = await create(dir, "project", git)
       await run(root, "config", "--local", "user.name", ",,")
       await run(root, "config", "--local", "user.email", "ok@example.invalid")
@@ -135,7 +140,7 @@ describe("project preparation", () => {
 
   it(
     "does not run reference-transaction hooks during the bootstrap update",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       const hooks = path.join(root, ".git", "hooks")
       await fs.mkdir(hooks, { recursive: true })
@@ -144,13 +149,12 @@ describe("project preparation", () => {
       await commit(root, git)
       expect(await run(root, "ls-tree", "HEAD")).toBe("")
       await expect(fs.stat(path.join(root, "hook-ran"))).rejects.toThrow()
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "does not install hooks from an ambient Git template directory",
-    owned(async () => {
+    ...owned(async () => {
       const template = path.join(dir, "template")
       await fs.mkdir(path.join(template, "hooks"), { recursive: true })
       await fs.writeFile(path.join(template, "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
@@ -165,7 +169,7 @@ describe("project preparation", () => {
 
   it(
     "initializes a populated folder only once without staging its files",
-    owned(async () => {
+    ...owned(async () => {
       const root = path.join(dir, "existing")
       await fs.mkdir(root)
       await fs.writeFile(path.join(root, "source.txt"), "keep")
@@ -178,13 +182,12 @@ describe("project preparation", () => {
       await commit(root, git)
       expect(await run(root, "rev-parse", "HEAD")).toBe(head)
       expect(await run(root, "status", "--porcelain")).toBe("?? source.txt")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "does not create a commit on an orphan HEAD when another ref has history",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       await commit(root, git)
       const head = await run(root, "rev-parse", "HEAD")
@@ -193,13 +196,12 @@ describe("project preparation", () => {
       await commit(root, git)
       expect((await git.execGit(["rev-parse", "--verify", "HEAD"], root)).code).not.toBe(0)
       expect(await run(root, "rev-list", "--all")).toBe(head)
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "preserves a detached HEAD even when no branch or tag references its commit",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       await commit(root, git)
       const head = await run(root, "rev-parse", "HEAD")
@@ -209,13 +211,12 @@ describe("project preparation", () => {
       expect(await inspect(root, git)).toEqual({ root, empty: false })
       await commit(root, git)
       expect(await run(root, "rev-parse", "HEAD")).toBe(head)
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "canonicalizes symlink parents and linked-worktree subfolders and rejects nested creation",
-    owned(async () => {
+    ...owned(async () => {
       const alias = path.join(dir, "alias")
       await fs.symlink(dir, alias, process.platform === "win32" ? "junction" : "dir")
       const { root, created } = await create(alias, "project", git)
@@ -232,13 +233,12 @@ describe("project preparation", () => {
       await expect(create(child, "nested", git)).rejects.toThrow("nested")
       await expect(fs.stat(path.join(child, "nested"))).rejects.toThrow()
       await expect(fs.stat(path.join(child, ".git"))).rejects.toThrow()
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "opens an occupied destination without removing or changing its contents",
-    owned(async () => {
+    ...owned(async () => {
       const occupied = path.join(dir, "occupied")
       await fs.mkdir(occupied)
       await fs.writeFile(path.join(occupied, "keep"), "keep")
@@ -251,7 +251,7 @@ describe("project preparation", () => {
 
   it(
     "rejects malformed Git metadata, missing Git, files, bare repositories, home and filesystem root",
-    owned(async () => {
+    ...owned(async () => {
       const broken = path.join(dir, "broken")
       await fs.mkdir(path.join(broken, ".git"), { recursive: true })
       await expect(initialize(broken, git)).rejects.toThrow("metadata")
@@ -262,7 +262,7 @@ describe("project preparation", () => {
       expect(await fs.readFile(path.join(broken, ".git"), "utf8")).toBe("gitdir: absent\n")
       const absent = new GitOps({ log: () => {}, binary: path.join(dir, "missing-git") })
       try {
-        await expect(initialize(dir, absent)).rejects.toThrow()
+        await expect(initialize(dir, absent)).rejects.toThrow("Git is not installed")
         await expect(fs.stat(path.join(dir, ".git"))).rejects.toThrow()
       } finally {
         absent.dispose()
@@ -278,7 +278,7 @@ describe("project preparation", () => {
 
   it(
     "requires explicit identity and saves approved values only locally",
-    owned(async () => {
+    ...owned(async () => {
       const { root } = await create(dir, "project", git)
       expect(await identity(root, git)).toBe(false)
       await expect(commit(root, git)).rejects.toThrow("auto-detection is disabled")
@@ -287,13 +287,12 @@ describe("project preparation", () => {
       expect(await identity(root, git)).toBe(true)
       expect(await fs.readFile(process.env.GIT_CONFIG_GLOBAL!)).toEqual(before)
       expect(await run(root, "config", "--local", "user.name")).toBe("Test")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "respects explicit author and committer environment identity without using OS guesses",
-    owned(async () => {
+    ...owned(async () => {
       const { root } = await create(dir, "project", git)
       process.env.GIT_AUTHOR_NAME = "Author"
       process.env.GIT_AUTHOR_EMAIL = "author@example.invalid"
@@ -305,13 +304,12 @@ describe("project preparation", () => {
       expect(await run(root, "show", "-s", "--format=%an <%ae>%n%cn <%ce>")).toBe(
         "Author <author@example.invalid>\nCommitter <committer@example.invalid>",
       )
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "ignores ambient Git directory, worktree and index overrides",
-    owned(async () => {
+    ...owned(async () => {
       const other = await project()
       const index = path.join(dir, "ambient-index")
       await fs.writeFile(index, "do not touch")
@@ -326,13 +324,12 @@ describe("project preparation", () => {
       expect(await inspect(other, git)).toEqual({ root: other, empty: true })
       expect(await identity(other, git)).toBe(true)
       expect(await fs.readFile(index, "utf8")).toBe("do not touch")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it.each(["hook", "signing"])(
     "creates an unsigned bootstrap commit despite configured %s policy",
-    owned(async (policy: string) => {
+    ...owned(async (policy: string) => {
       const root = await project()
       await fs.writeFile(path.join(root, "staged"), "keep staged")
       await run(root, "add", "staged")
@@ -359,13 +356,12 @@ describe("project preparation", () => {
       await expect(fs.stat(path.join(root, "hook-ran"))).rejects.toThrow()
       expect(await fs.readFile(path.join(root, ".git", "index"))).toEqual(index)
       expect(await fs.readFile(path.join(root, "staged"), "utf8")).toBe("keep staged")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "does not let a staging hook add files to the bootstrap commit",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       await fs.writeFile(path.join(root, "hook-file"), "keep")
       await fs.writeFile(path.join(root, "staged"), "staged")
@@ -378,13 +374,12 @@ describe("project preparation", () => {
       await commit(root, git)
       expect(await run(root, "ls-tree", "--name-only", "HEAD")).toBe("")
       expect(await fs.readFile(path.join(root, ".git", "index"))).toEqual(index)
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "keeps a concurrently created initial commit instead of overwriting it",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       let head = ""
       await commit(root, {
@@ -400,13 +395,12 @@ describe("project preparation", () => {
       expect(await run(root, "rev-parse", "HEAD")).toBe(head)
       expect(await run(root, "show", "-s", "--format=%s")).toBe("User commit")
       expect(await run(root, "rev-list", "--count", "HEAD")).toBe("1")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "does not redirect the branch update through a concurrently switched HEAD",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       let head = ""
       await expect(
@@ -424,13 +418,12 @@ describe("project preparation", () => {
       expect(head).not.toBe("")
       expect(await run(root, "rev-parse", "HEAD")).toBe(head)
       expect(await run(root, "symbolic-ref", "HEAD")).toBe("refs/heads/other")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "retains staged files when the guarded ref update fails",
-    owned(async () => {
+    ...owned(async () => {
       const root = await project()
       await fs.writeFile(path.join(root, "staged"), "keep staged")
       await run(root, "add", "staged")
@@ -440,13 +433,12 @@ describe("project preparation", () => {
       expect(await inspect(root, git)).toEqual({ root, empty: true })
       expect(await fs.readFile(path.join(root, ".git", "index"))).toEqual(index)
       expect(await fs.readFile(path.join(root, "staged"), "utf8")).toBe("keep staged")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "uses Git's author and committer configuration and rejects invalid identity",
-    owned(async () => {
+    ...owned(async () => {
       const { root } = await create(dir, "project", git)
       for (const role of ["author", "committer"]) {
         await run(root, "config", `${role}.name`, role)
@@ -462,13 +454,12 @@ describe("project preparation", () => {
       delete process.env.GIT_AUTHOR_NAME
       await fs.appendFile(path.join(root, ".git", "config"), "\n[broken\n")
       await expect(identity(root, git)).rejects.toThrow("bad config")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it(
     "verifies an empty initial tree in SHA-256 repositories when supported",
-    owned(async () => {
+    ...owned(async () => {
       const root = path.join(dir, "sha256")
       const result = await git.execGit(["init", "--object-format=sha256", root], dir)
       if (result.code) {
@@ -479,8 +470,7 @@ describe("project preparation", () => {
       await commit(root, git)
       expect((await run(root, "rev-parse", "HEAD")).length).toBe(64)
       expect(await run(root, "ls-tree", "HEAD")).toBe("")
-    }, 25_000),
-    30_000,
+    }, long),
   )
 
   it("validates portable child names", () => {

@@ -23,7 +23,22 @@ export type ModelOptions = AzureURL &
   }
 export type Config = ModelOptions
 
-const resourceBaseURL = (resourceName: string) => `https://${resourceName.trim()}.openai.azure.com/openai/v1`
+// kilocode_change start - derived Azure endpoints accept a single DNS label
+const label = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+
+export const isResourceName = (value: string) => label.test(value.trim())
+
+export const resourceNameError = (value: string) =>
+  `Invalid Azure resource name "${value}". Use the resource name alone, not a URL: for example, my-resource.`
+
+const endpoint = (input: Config) => {
+  if (input.baseURL?.trim()) return input.baseURL
+  const name = input.resourceName?.trim()
+  if (!name) throw new Error("Azure.configure requires a resourceName or baseURL")
+  if (!isResourceName(name)) throw new Error(resourceNameError(name))
+  return `https://${name}.openai.azure.com/openai/v1`
+}
+// kilocode_change end
 
 const responsesRoute = OpenAIResponses.route.with({
   id: "azure-openai-responses",
@@ -75,8 +90,7 @@ const configuredRoute = <Body, Prepared>(route: RouteDef<Body, Prepared>, input:
   route.with({
     auth: auth(input),
     endpoint: {
-      // AtLeastOne guarantees at least one is set; baseURL wins if both are.
-      baseURL: input.baseURL ?? resourceBaseURL(input.resourceName!),
+      baseURL: endpoint(input), // kilocode_change
       query: {
         ...(input.apiVersion ? { "api-version": input.apiVersion } : {}),
         ...input.queryParams,

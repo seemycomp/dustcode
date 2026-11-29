@@ -1,5 +1,5 @@
 import { render } from "solid-js/web"
-import { DialogProvider } from "@kilocode/kilo-ui/context/dialog"
+import { DialogProvider, useDialog } from "@kilocode/kilo-ui/context/dialog"
 import { Toast } from "@kilocode/kilo-ui/toast"
 import { StoryProviders } from "../../webview-ui/src/stories/StoryProviders"
 import { ProviderProvider } from "../../webview-ui/src/context/provider"
@@ -54,12 +54,18 @@ window.addEventListener("fixture-outgoing", (event) => {
 })
 window.addEventListener("fixture-response", (event) => post((event as CustomEvent).detail))
 
+function Unrelated() {
+  const dialog = useDialog()
+  return <button onClick={() => dialog.show(() => <p>Unrelated dialog fixture</p>)}>Open unrelated dialog</button>
+}
+
 render(
   () => (
     <StoryProviders config={config}>
       <ProviderProvider>
         <DialogProvider>
           <ProvidersTab />
+          <Unrelated />
           <Toast.Region />
         </DialogProvider>
       </ProviderProvider>
@@ -69,6 +75,7 @@ render(
 )
 post({
   type: "providersLoaded",
+  scope: "project-a",
   providers: Object.fromEntries(
     [
       ["custom", "Custom Source"],

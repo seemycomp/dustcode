@@ -38,8 +38,7 @@ function fixture() {
   const client = { session: { message: async () => ({ data: source }) } } as unknown as KiloClient
   let pending: Promise<void> | undefined
   const ctx = {
-    client,
-    directory: "/repo",
+    target: () => ({ client, dir: "/repo" }),
     checkpoint: (run: () => Promise<void>) => {
       pending = Promise.resolve().then(run)
       return pending

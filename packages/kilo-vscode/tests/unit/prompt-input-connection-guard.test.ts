@@ -78,9 +78,12 @@ describe("PromptInput sandbox toggle", () => {
     expect(src).toContain("textareaRef.scrollTop = scroll")
     expect(src).toContain("if (highlightRef) highlightRef.scrollTop = scroll")
     expect(src).toContain("scrollDrafts.set(draftKey(), textareaRef.scrollTop)")
-    expect(src).toContain(
-      "images: imageAttach.images(),\n    browsers: browsers(),\n    pastes: paste.pastes().map((item) => item.text),\n    contexts: contexts(),\n    scroll: textareaRef?.scrollTop",
-    )
+    const snapshot = src.match(/const readDraft = \(\) => \(\{([\s\S]*?)\}\)/)?.[1]
+    expect(snapshot).toContain("images: imageAttach.images()")
+    expect(snapshot).toContain("browsers: browsers()")
+    expect(snapshot).toContain("pastes: paste.pastes().map((item) => item.text)")
+    expect(snapshot).toContain("contexts: contexts()")
+    expect(snapshot).toContain("scroll: textareaRef?.scrollTop ?? scrollDrafts.get(draftKey()) ?? 0")
     expect(src).toContain("draft.text,")
     expect(src).toContain("draft.comments,")
     expect(src).toContain("draft.images,")
@@ -147,13 +150,14 @@ describe("PromptInput sandbox toggle", () => {
   })
 
   it("preserves the draft when the sandbox control is disabled", () => {
-    const start = src.indexOf("if (matched?.action)")
+    const start = src.indexOf("if (clientCommand(matched) && matched)")
     const guard = src.indexOf("if (matched.enabled && !matched.enabled()) return", start)
     const clear = src.indexOf('setText("")', start)
 
     expect(start).toBeGreaterThan(-1)
     expect(guard).toBeGreaterThan(start)
     expect(clear).toBeGreaterThan(guard)
+    expect(src.indexOf("matched.action?.()", start)).toBeGreaterThan(clear)
     expect(src).toContain("disabled={sandboxDisabled()}")
   })
 

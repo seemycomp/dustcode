@@ -244,6 +244,7 @@ export interface PermissionErrorMessage {
   type: "permissionError"
   permissionID: string
   stale?: boolean
+  reason?: string
 }
 
 export interface TodoUpdatedMessage {
@@ -407,6 +408,7 @@ export interface SetChatBoxMessage {
    * mention from a truncated prefix when the real path contains a space.
    */
   paths?: string[]
+  files?: Array<{ path: string; url: string }>
   /** Past chats referenced by the restored message, seeded the same way as paths. */
   sessions?: SessionSearchItem[]
   /**
@@ -583,6 +585,7 @@ export interface SpeechToTextModelsLoadedMessage {
 
 export interface ProvidersLoadedMessage {
   type: "providersLoaded"
+  scope: string
   providers: Record<string, Provider>
   connected: string[]
   defaults: Record<string, string>
@@ -741,6 +744,7 @@ export interface QuestionResolvedMessage {
 export interface QuestionErrorMessage {
   type: "questionError"
   requestID: string
+  reason?: string
 }
 
 export interface SessionCostAlertMessage {
@@ -1937,6 +1941,8 @@ export type ExtensionMessage =
   | SpeechToTextModelsLoadedMessage
   | ProvidersLoadedMessage
   | { type: "providersLoading" }
+  | { type: "providersLoadFailed"; scope: string }
+  | { type: "providersReset"; scope: string }
   | AgentsLoadedMessage
   | SkillsLoadedMessage
   | CommandsLoadedMessage

@@ -89,22 +89,22 @@ describe("speech-to-text prewarm", () => {
     for (let attempt = 1; attempt <= attempts; attempt++) {
       const result = Bun.spawnSync(
         [
-          "bun",
+          process.execPath,
           "--preload",
           path.resolve(import.meta.dir, "../setup/worker-url.ts"),
           "--conditions=browser",
-          "-e",
-          SCRIPT,
+          "-",
         ],
         {
           cwd: WEBVIEW,
+          stdin: new TextEncoder().encode(SCRIPT),
           stdout: "pipe",
           stderr: "pipe",
         },
       )
       const output = result.stdout.toString() + result.stderr.toString()
 
-      if (output.includes(PASS)) return
+      if (result.exitCode === 0 && result.stdout.toString().split(/\r?\n/).includes(PASS)) return
 
       const logic = output.indexOf(FAIL)
       // A FAIL sentinel is a real assertion failure in the prewarm logic — surface it now.
@@ -122,5 +122,5 @@ describe("speech-to-text prewarm", () => {
     }
 
     expect.unreachable(`prewarm child never reported success:\n${failures.join("\n")}`)
-  })
+  }, 15_000)
 })

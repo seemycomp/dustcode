@@ -32,7 +32,7 @@ function exported(name: string) {
 
 describe("message revert checkpoints", () => {
   it("keeps revert actions available after a session is already reverted", () => {
-    expect(src).toMatch(/onRevert=\{\s*row\(\)\.answered\s*\? \(\) =>/)
+    expect(src).toMatch(/onRevert=\{\s*row\(\)\.answered && !props\.readonly\s*\? \(\) =>/)
     expect(src).not.toMatch(/onRevert=\{[\s\S]*?&& !session\.revert\(\)[\s\S]*?\? \(\) =>/)
   })
 
@@ -47,10 +47,12 @@ describe("revert session synchronization", () => {
     const revert = method("handleRevertSession", "handleUnrevertSession")
     const unrevert = method("handleUnrevertSession", "handleCompact")
 
-    expect(revert).toContain("await this.client.session.revert")
-    expect(unrevert).toContain("await this.client.session.unrevert")
-    expect(revert).toContain('type: "sessionUpdated"')
-    expect(unrevert).toContain('type: "sessionUpdated"')
+    expect(revert).toContain("await client.session.revert({ sessionID, messageID, partID, directory: dir })")
+    expect(unrevert).toContain("await client.session.unrevert({ sessionID, directory: dir })")
+    for (const handler of [revert, unrevert]) {
+      expect(handler).toContain("this.checkpointTarget(sessionID, project)")
+      expect(handler).toContain('this.postMessage({ type: "sessionUpdated", session: sessionToWebview(data) })')
+    }
   })
 
   it("uses ordered sync snapshots instead of duplicate bus snapshots", () => {

@@ -7,7 +7,7 @@ import { Show, createMemo } from "solid-js"
 import type { ProviderFailure } from "@kilocode/sdk/v2/client"
 import { useConfig } from "../../context/config"
 import { useLanguage } from "../../context/language"
-import { useProvider } from "../../context/provider"
+import { bindProviderDialog, useProvider } from "../../context/provider"
 import { useServer } from "../../context/server"
 import type { Provider } from "../../types/messages"
 import ProviderConnectDialog from "./ProviderConnectDialog"
@@ -34,6 +34,7 @@ const ProviderSelectDialog = () => {
   const dialog = useDialog()
   const { config } = useConfig()
   const provider = useProvider()
+  const scope = bindProviderDialog(provider.scope, dialog)
   const server = useServer()
   const language = useLanguage()
 
@@ -62,6 +63,7 @@ const ProviderSelectDialog = () => {
   })
 
   function open(item: ProviderItem) {
+    if (scope !== provider.scope()) return
     if (item.id === CUSTOM_PROVIDER_ID) {
       dialog.show(() => <CustomProviderDialog onBack={() => dialog.show(() => <ProviderSelectDialog />)} />)
       return

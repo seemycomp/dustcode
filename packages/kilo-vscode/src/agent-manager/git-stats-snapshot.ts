@@ -1,19 +1,16 @@
 import { createHash } from "crypto"
 import type { BigIntStats } from "fs"
 import * as fs from "fs/promises"
-import { LRUCache } from "lru-cache"
 import { probe } from "../diff/shared/binary"
 import { resolveInside } from "../diff/shared/path"
 import { serialize } from "../util/serialize"
 import type { GitOps } from "./GitOps"
+import { MeasurementCache, type Measurement } from "./measurement-cache"
 import { Semaphore } from "./semaphore"
-
-type Measurement = { stamp: string; count: number; binary: boolean }
 
 const MAX_BYTES = 1_000_000n
 const reads = new Semaphore(16)
-const cache = new LRUCache<string, Measurement>({ max: 10_000 })
-let misses = 0
+const cache = new MeasurementCache()
 
 export interface DiffStats {
   files: number
@@ -171,8 +168,8 @@ export async function measure(file: string, classify = true): Promise<Measuremen
     if (!classify && (stat.size === 0n || stat.size > MAX_BYTES)) return { stamp: "", count: 0, binary: false }
     const key = stamp(stat)
     if (stat.size === 0n) return { stamp: key, count: 0, binary: false }
-    const hit = cache.get(file)
-    if (hit?.stamp === key) return hit
+    const hit = cache.get(file, key)
+    if (hit) return hit
 
     const value = await (async () => {
       const binary = stat.isFile() ? await probe(file) : false
@@ -189,10 +186,6 @@ export async function measure(file: string, classify = true): Promise<Measuremen
     const result = { stamp: key, ...value }
     const current = await fs.lstat(file, { bigint: true }).catch(() => undefined)
     if (!current || stamp(current) !== key) return result
-    if (!cache.has(file) && cache.size === cache.max) {
-      misses = (misses + 1) % 16
-      if (misses !== 0) return result
-    }
     cache.set(file, result)
     return result
   })

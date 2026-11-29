@@ -1679,7 +1679,7 @@ export const NewWorktreeVariantDropdown1280: Story = {
               class="prompt-input-container am-prompt-input-container"
               style={{ position: "relative", "flex-shrink": 0 }}
             >
-              <div class="prompt-input-hint">
+              <div class="prompt-input-hint am-nv-prompt-hint">
                 <div class="prompt-input-hint-selectors">
                   <ThinkingSelectorBase
                     variants={["low", "medium", "high"]}

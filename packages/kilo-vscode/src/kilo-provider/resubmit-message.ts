@@ -48,13 +48,14 @@ function validate(result: RevertResult) {
 }
 
 export type ResubmitContext = {
-  client: KiloClient
-  directory: string
+  target: () => Target
   checkpoint: (run: () => Promise<void>) => Promise<void>
-  stop: () => Promise<void>
-  revert: () => Promise<RevertResult>
-  send: (prompt: Prompt) => Promise<boolean>
+  stop: (target: Target) => Promise<void>
+  revert: (target: Target) => Promise<RevertResult>
+  send: (prompt: Prompt, target: Target) => Promise<boolean>
 }
+
+type Target = { client: KiloClient; dir: string }
 
 type User = {
   info: {
@@ -137,10 +138,11 @@ export async function resubmitMessage(input: Input, ctx: ResubmitContext): Promi
 }
 
 async function run(input: Input, ctx: ResubmitContext): Promise<boolean> {
-  const result = await ctx.client.session.message(
+  const target = ctx.target()
+  const result = await target.client.session.message(
     {
       sessionID: input.sessionID,
-      directory: ctx.directory,
+      directory: target.dir,
       messageID: input.messageID,
     },
     { throwOnError: true },
@@ -231,7 +233,7 @@ async function run(input: Input, ctx: ResubmitContext): Promise<boolean> {
     ...selection(input, message.info),
   } satisfies Prompt
 
-  await ctx.stop()
-  validate(await ctx.revert())
-  return ctx.send(prompt)
+  await ctx.stop(target)
+  validate(await ctx.revert(target))
+  return ctx.send(prompt, target)
 }

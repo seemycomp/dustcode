@@ -122,10 +122,8 @@ describe("createSetupScriptTask", () => {
 
   it("times out, rejects, and stops the process tree", async () => {
     const ctx = harness({ timeoutMs: 5 })
-    const result = ctx.task(config)
-    await wait()
-
-    await expect(result).rejects.toThrow("Setup script timed out after 5 minutes")
+    const error = await ctx.task(config).catch((err: unknown) => err)
+    expect(error).toEqual(new Error("Setup script timed out after 5 minutes"))
     expect(ctx.stops).toEqual(["wt-1"])
 
     // A late exit after the timeout must not settle the promise again.
@@ -308,7 +306,8 @@ describe("runWorktreeSetupScript", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kilo-setup-flow-"))
     if (!script) return dir
     fs.mkdirSync(path.join(dir, ".dustcode"), { recursive: true })
-    fs.writeFileSync(path.join(dir, ".dustcode", "setup-script"), "#!/bin/sh\nexit 0\n")
+    if (process.platform === "win32") fs.writeFileSync(path.join(dir, ".dustcode", "setup-script.ps1"), "exit 0\n")
+    else fs.writeFileSync(path.join(dir, ".dustcode", "setup-script"), "#!/bin/sh\nexit 0\n")
     return dir
   }
 

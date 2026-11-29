@@ -1,20 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect } from "bun:test"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { trackOrphanSizes } from "../../src/agent-manager/orphans/sizing"
 import { ProjectContext } from "../../src/agent-manager/project/context"
 import { WorktreeStateManager } from "../../src/agent-manager/WorktreeStateManager"
+import { GitOps } from "../../src/agent-manager/GitOps"
+import { binary, integration as it, timeout } from "../fixtures/git"
+import { git, repository } from "../fixtures/worktree-repo"
 import { cleanOrphans, restoreWorktree, type RecoveryHost } from "../../src/agent-manager/worktree-recovery"
 import type { OrphanDirectory } from "../../src/agent-manager/worktree-reconcile"
 
-// Real state manager and real git repository: recovery is only interesting if it agrees with both.
-function git(args: string[]) {
-  const res = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" })
-  if (res.exitCode !== 0) throw new Error(`git failed (${args.join(" ")}): ${Buffer.from(res.stderr).toString("utf8")}`)
-}
-
 describe("worktree recovery", () => {
+  const seed = repository()
   let root: string
   let target: string
   let state: WorktreeStateManager
@@ -26,21 +24,16 @@ describe("worktree recovery", () => {
 
   beforeEach(async () => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "am-recovery-")))
-    git(["git", "init", "-b", "main", root])
-    git(["git", "-C", root, "config", "user.email", "test@test.com"])
-    git(["git", "-C", root, "config", "user.name", "Test"])
-    fs.writeFileSync(path.join(root, "README.md"), "init")
-    git(["git", "-C", root, "add", "."])
-    git(["git", "-C", root, "commit", "-m", "initial"])
+    state = new WorktreeStateManager(root, () => undefined)
+    await seed(root)
     target = path.join(root, ".dustcode", "worktrees", "feature")
     fs.mkdirSync(path.dirname(target), { recursive: true })
-    git(["git", "-C", root, "worktree", "add", "-b", "feature", target])
 
     calls = []
-    state = new WorktreeStateManager(root, () => undefined)
     onSized = () => undefined
     ctx = new ProjectContext("project", root, true, {
       log: () => undefined,
+      git: new GitOps({ binary, log: () => undefined }),
       state: () => state,
       sized: () => onSized(),
     })
@@ -72,7 +65,7 @@ describe("worktree recovery", () => {
       },
       notifyResult: (kind) => calls.push(`notify:${kind}`),
     }
-  })
+  }, timeout)
 
   afterEach(async () => {
     await state.flush()
@@ -80,8 +73,9 @@ describe("worktree recovery", () => {
   })
 
   it("recreates the directory and drops the polling backoff it earned while broken", async () => {
+    git(["-C", root, "worktree", "add", "-b", "feature", target])
     const id = state.addWorktree({ branch: "feature", path: target, parentBranch: "main" }).id
-    git(["git", "-C", root, "worktree", "remove", "--force", target])
+    git(["-C", root, "worktree", "remove", "--force", target])
     ctx.stale.add(id)
 
     await restoreWorktree(ctx, host, id)
@@ -94,6 +88,7 @@ describe("worktree recovery", () => {
   })
 
   it("reports a failed restore without clearing anything", async () => {
+    git(["-C", root, "worktree", "add", "-b", "feature", target])
     const id = state.addWorktree({ branch: "feature", path: target, parentBranch: "main" }).id
     ctx.stale.add(id)
 
@@ -137,6 +132,7 @@ describe("worktree recovery", () => {
   })
 
   it("refuses to delete a live worktree even when it is listed as an orphan", async () => {
+    git(["-C", root, "worktree", "add", "-b", "feature", target])
     ctx.report = {
       entries: [],
       orphans: [{ path: target, kind: "broken" }],

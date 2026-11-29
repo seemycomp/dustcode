@@ -341,7 +341,11 @@ describe("Kilo preflight compaction", () => {
     ).toBe(false)
   })
 
-  test("compacts when reported usage reaches the threshold percentage of the context window", () => {
+  test.each([
+    [131_000, false],
+    [158_999, false],
+    [159_000, true],
+  ] as const)("counts current overhead once with a provider report of %i tokens", (reported, expected) => {
     const conf = cfg({ threshold_percent: 80 })
     const mdl = model({ context: 200_000, output: 32_000 })
 
@@ -351,22 +355,12 @@ describe("Kilo preflight compaction", () => {
         model: mdl,
         usable: usable({ cfg: conf, model: mdl }),
         tokens: 10_000,
-        tail: 0,
+        tail: 1_000,
+        overhead: 27_000,
         continuation: false,
-        reported: 159_999,
+        reported,
       }),
-    ).toBe(false)
-    expect(
-      KiloSessionOverflow.shouldCompact({
-        cfg: conf,
-        model: mdl,
-        usable: usable({ cfg: conf, model: mdl }),
-        tokens: 10_000,
-        tail: 0,
-        continuation: false,
-        reported: 160_000,
-      }),
-    ).toBe(true)
+    ).toBe(expected)
   })
 
   test("falls back to the full estimate when the provider reports zero usage", () => {
@@ -406,8 +400,7 @@ describe("Kilo preflight compaction", () => {
   })
 
   test("counts system content and tool schemas in the baseline projection", () => {
-    // The provider report covers the previous request only; a new system prompt
-    // or grown tool schemas must be added on top regardless of the message tail.
+    // A new system prompt or grown tool schemas can exceed the previous report.
     const conf = cfg({ threshold_percent: 80 })
     const mdl = model({ context: 200_000, output: 32_000 })
 
@@ -570,7 +563,14 @@ describe("Kilo preflight compaction", () => {
       { role: "assistant", content: [{ type: "tool-call", toolCallId: "call-1", toolName: "bash", input: {} }] },
       {
         role: "tool",
-        content: [{ type: "tool-result", toolCallId: "call-1", toolName: "bash", output: { type: "text", value: "y".repeat(300_000) } }],
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "bash",
+            output: { type: "text", value: "y".repeat(300_000) },
+          },
+        ],
       },
       { role: "assistant", content: [{ type: "text", text: "cancelled mid-response" }] },
       { role: "user", content: "Continue." },

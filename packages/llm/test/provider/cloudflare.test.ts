@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { ConfigProvider, Effect, Schema } from "effect"
+import { Config, ConfigProvider, Effect, Schema } from "effect" // kilocode_change
 import { HttpClientRequest } from "effect/unstable/http"
 import { LLM } from "../../src"
 import { CloudflareAIGateway, CloudflareWorkersAI } from "../../src/providers/cloudflare"
@@ -125,21 +125,74 @@ describe("Cloudflare", () => {
     }),
   )
 
-  it.effect("allows a fully configured baseURL override", () =>
+  // kilocode_change start
+  it.effect("keeps explicit gateway and provider credentials on a custom endpoint", () =>
     Effect.gen(function* () {
-      const prepared = yield* LLMClient.prepare(
+      yield* LLM.generate(
         LLM.request({
           model: CloudflareAIGateway.configure({
             baseURL: "https://gateway.proxy.test/v1/custom/compat",
-            apiKey: "test-token",
+            apiKey: "provider-token",
+            gatewayApiKey: "explicit-gateway-token",
           }).model("openai/gpt-4o-mini"),
           prompt: "Say hello.",
         }),
+      ).pipe(
+        Effect.provide(
+          dynamicResponse((input) => {
+            expect(input.request.url).toBe("https://gateway.proxy.test/v1/custom/compat/chat/completions")
+            expect(input.request.headers.authorization === "Bearer provider-token").toBe(true)
+            expect(input.request.headers["cf-aig-authorization"] === "Bearer explicit-gateway-token").toBe(true)
+            return Effect.succeed(
+              input.respond(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "stop")), {
+                headers: { "content-type": "text/event-stream" },
+              }),
+            )
+          }),
+        ),
       )
-
-      expect(prepared.model.route.endpoint.baseURL).toBe("https://gateway.proxy.test/v1/custom/compat")
-    }),
+    }).pipe(withEnv({ CLOUDFLARE_API_TOKEN: "ambient-gateway-token" })),
   )
+
+  it.effect("uses the ambient gateway token only for the canonical HTTPS gateway, alongside provider auth", () =>
+    Effect.gen(function* () {
+      for (const [baseURL, gateway] of [
+        [" ", true],
+        ["https://gateway.ai.cloudflare.com/v1/test/default/compat", true],
+        ["https://gateway.proxy.test/v1/test/default/compat", false],
+        ["http://gateway.ai.cloudflare.com/v1/test/default/compat", false],
+      ] as const) {
+        const model = CloudflareAIGateway.configure({ accountId: "test", baseURL, apiKey: "provider-token" }).model(
+          "openai/gpt-4o-mini",
+        )
+        yield* LLM.generate(LLM.request({ model, prompt: "Hello" })).pipe(
+          Effect.provide(
+            dynamicResponse((input) => {
+              expect(input.request.headers.authorization === "Bearer provider-token").toBe(true)
+              expect(input.request.headers["cf-aig-authorization"] === "Bearer gateway-token").toBe(gateway)
+              if (!gateway) expect("cf-aig-authorization" in input.request.headers).toBe(false)
+              return Effect.succeed(
+                input.respond(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "stop")), {
+                  headers: { "content-type": "text/event-stream" },
+                }),
+              )
+            }),
+          ),
+        )
+      }
+    }).pipe(withEnv({ CF_AIG_TOKEN: "gateway-token" })),
+  )
+
+  it.effect("reports an unresolved explicit gateway credential instead of substituting the environment", () =>
+    Effect.gen(function* () {
+      for (const gatewayApiKey of [Config.redacted("EXPLICIT_GATEWAY_KEY"), ""]) {
+        const model = CloudflareAIGateway.configure({ accountId: "test", gatewayApiKey }).model("openai/gpt-4o-mini")
+        const exit = yield* LLMClient.prepare(LLM.request({ model, prompt: "Hello" })).pipe(Effect.exit)
+        expect(exit._tag).toBe("Failure")
+      }
+    }).pipe(withEnv({ CLOUDFLARE_API_TOKEN: "gateway-token" })),
+  )
+  // kilocode_change end
 
   it.effect("prepares direct Workers AI models through the OpenAI-compatible Chat protocol", () =>
     Effect.gen(function* () {

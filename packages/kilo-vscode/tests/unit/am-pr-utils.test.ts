@@ -1,8 +1,9 @@
-import { describe, expect, it } from "bun:test"
+import { afterAll, beforeAll, describe, expect, it } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { binary } from "../fixtures/git"
 import {
   parsePRResult,
   checkStatus,
@@ -398,32 +399,50 @@ describe("related", () => {
     expect(await related({ ...base, state: "merged" }, repo([]).git)).toBe(true)
   })
 
-  it("matches a real repository for the reflexive, ancestor, and merge cases", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "kilo-related-"))
+  describe("real repository", () => {
+    let dir: string
+    let tip: string
+    let pr: string
     const run = (args: string[]) =>
-      execFileSync("git", args, { cwd: dir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
-    try {
-      run(["init", "-q"])
-      run(["config", "user.email", "test@example.com"])
-      run(["config", "user.name", "Test"])
-      run(["config", "commit.gpgsign", "false"])
-      run(["commit", "-q", "--allow-empty", "-m", "base"])
-      const pr = run(["rev-parse", "HEAD"]).trim()
-      run(["commit", "-q", "--allow-empty", "-m", "tip"])
-      const tip = run(["rev-parse", "HEAD"]).trim()
-      const git = async (args: string[]) => run(args)
+      execFileSync(binary, args, { cwd: dir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
+    const git = async (args: string[]) => run(args)
 
-      // HEAD is the PR head, which holds only if the ancestor check matches itself.
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), "kilo-related-"))
+      run(["init", "-q", "--template="])
+      for (const subject of ["base", "tip"]) {
+        run([
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "--no-gpg-sign",
+          "-q",
+          "--allow-empty",
+          "-m",
+          subject,
+        ])
+      }
+      const refs = run(["rev-list", "--max-count=2", "HEAD"]).trim().split(/\r?\n/)
+      expect(refs).toHaveLength(2)
+      tip = refs[0]!
+      pr = refs[1]!
+    }, 15_000)
+    afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+    it("matches HEAD itself", async () => {
       expect(await related({ ...base, state: "merged", headRefOid: tip }, git)).toBe(true)
-      // The PR head is below HEAD with no merge commit, so it is this checkout's PR.
+    })
+    it("matches an ancestor without a merge commit", async () => {
       expect(await related({ ...base, state: "merged", headRefOid: pr }, git)).toBe(true)
-      // The PR head and its merge are both in the history: this branch came after the merge.
+    })
+    it("excludes a PR whose merge is already in the branch history", async () => {
       expect(await related({ ...base, state: "merged", headRefOid: pr, mergeCommit: tip }, git)).toBe(false)
-      // An object absent from the repository cannot be in HEAD's history either.
+    })
+    it("excludes an absent object", async () => {
       expect(await related({ ...base, state: "merged", headRefOid: "f".repeat(40) }, git)).toBe(false)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
+    })
   })
 })
 

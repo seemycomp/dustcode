@@ -1,6 +1,7 @@
 import { Effect } from "effect"
 import { define } from "../internal"
 import { ProviderV2 } from "../../provider"
+import { dropBlankEndpoint, nonblank, parseAzureResourceName } from "../../kilocode/provider-endpoint" // kilocode_change
 
 function selectLanguage(sdk: any, modelID: string, useChat: boolean) {
   if (useChat && sdk.chat) return sdk.chat(modelID)
@@ -31,17 +32,24 @@ export const AzurePlugin = define({
     yield* ctx.aisdk.sdk(
       Effect.fn(function* (evt) {
         if (evt.package !== "@ai-sdk/azure") return
-        if (evt.model.providerID === ProviderV2.ID.azure) {
-          if (
-            !evt.options.resourceName &&
-            !evt.options.baseURL &&
-            (evt.model.api.type !== "aisdk" || !evt.model.api.url)
-          ) {
+        // kilocode_change start - validate only the inputs used to derive the selected endpoint
+        dropBlankEndpoint(evt.options)
+        const url = nonblank(evt.options.baseURL)
+          ? evt.options.baseURL
+          : evt.model.api.type === "aisdk" && nonblank(evt.model.api.url)
+            ? evt.model.api.url
+            : undefined
+        if (url) evt.options.baseURL = url
+        if (!url) {
+          const name = [evt.options.resourceName, process.env.AZURE_RESOURCE_NAME].find(nonblank)
+          if (name) evt.options.resourceName = parseAzureResourceName(name)
+          else if (evt.model.providerID === ProviderV2.ID.azure) {
             throw new Error(
               "AZURE_RESOURCE_NAME is missing, set it using env var or reconnecting the azure provider and setting it",
             )
-          }
+          } else delete evt.options.resourceName
         }
+        // kilocode_change end
         const mod = yield* Effect.promise(() => import("@ai-sdk/azure"))
         evt.sdk = mod.createAzure(evt.options)
       }),

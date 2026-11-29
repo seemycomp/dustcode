@@ -3,15 +3,19 @@ import { Window } from "happy-dom"
 import type { AgentManagerSidebarTarget, WorktreeState } from "../../webview-ui/src/types/messages"
 import type { WorktreeDelete } from "../../webview-ui/agent-manager/worktree-delete"
 
-const window = new Window({ url: "http://localhost" })
+const window = new Window({ url: "http://localhost", settings: { disableErrorCapturing: true } })
 Object.defineProperty(window, "origin", { value: window.location.origin })
 Object.assign(globalThis, {
   window,
   document: window.document,
   navigator: window.navigator,
   Node: window.Node,
+  NodeFilter: window.NodeFilter,
   Element: window.Element,
   HTMLElement: window.HTMLElement,
+  HTMLHeadElement: window.HTMLHeadElement,
+  HTMLInputElement: window.HTMLInputElement,
+  ShadowRoot: window.ShadowRoot,
   HTMLButtonElement: window.HTMLButtonElement,
   MutationObserver: window.MutationObserver,
   ResizeObserver: window.ResizeObserver,
@@ -137,11 +141,26 @@ const button = (text: string) => {
   return el
 }
 const arm = async () => {
-  button("Delete worktree").click()
-  await Promise.resolve()
+  const item = await menu()
+  assert.ok(item, "idle worktree offers Delete worktree")
+  item.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0 }))
+  item.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await window.happyDOM.waitUntilComplete()
   assert.equal(pending(), true)
   assert.equal(deletes, 0)
   assert.ok(button("Delete?"))
+}
+const card = () => root.querySelector<HTMLElement>(`[data-sidebar-id="${worktree.id}"]`)!
+const menu = async () => {
+  const event = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 })
+  card().dispatchEvent(event)
+  assert.equal(event.defaultPrevented, true, "worktree handles the context menu event")
+  await window.happyDOM.waitUntilComplete()
+  const popup = document.querySelector('[role="menu"]')
+  assert.ok(popup, "worktree context menu opens")
+  return [...popup.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (item) => item.textContent === "Delete worktree",
+  )
 }
 // The keyboard ref and mouse callback use this same controller and rendered state.
 setProject("project-two")
@@ -191,7 +210,7 @@ assert.equal(deletes, 0)
 await arm()
 document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
 assert.equal(pending(), false)
-assert.equal(document.activeElement, button("Delete worktree"))
+assert.equal(document.activeElement, card(), "Escape returns focus to the worktree")
 await arm()
 document.body.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }))
 assert.equal(pending(), false)
@@ -210,12 +229,12 @@ assert.equal(stores.get("project-two")!.busy().size, 0, "deletion does not mark 
 assert.equal(navigations, 1)
 assert.ok(root.querySelector(".am-worktree-item"), "card remains until the host acknowledges deletion")
 assert.ok(root.querySelector('.am-wt-icon[data-activity="busy"]'))
-assert.equal(root.querySelector('button[aria-label="Delete worktree"]'), null)
+assert.equal(await menu(), undefined, "busy worktree cannot be deleted again")
 assert.equal(root.querySelector(".am-worktree-completed"), null, "request is not success")
 message({ type: "error", code: "agentManager.worktreeDeleteFailed", projectId: "legacy", worktreeId: worktree.id })
 setBusy(false)
 assert.equal(root.querySelector(".am-worktree-completed"), null, "failure is not success")
-assert.ok(button("Delete worktree"))
+assert.ok(await menu(), "deletion is available again after failure")
 
 for (const id of ["legacy", "project-two"]) {
   setProject(id)

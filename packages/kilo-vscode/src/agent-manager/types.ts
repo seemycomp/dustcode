@@ -559,6 +559,7 @@ interface RunStatusMessage extends RunStatus {
 
 /** All messages the Agent Manager extension sends to the webview. */
 export type AgentManagerOutMessage =
+  | { type: "workspaceDirectoryChanged"; directory: string }
   | import("../../webview-ui/src/types/messages/extension-messages").SessionDeletedMessage
   | import("../../webview-ui/src/types/messages/agent-manager").AgentManagerDialogMessage
   | SessionTransferReply

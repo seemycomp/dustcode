@@ -189,6 +189,8 @@ function makeHttp() {
 const it = testEffect(makeHttp())
 
 const cfg = {
+  model: "test/test-model",
+  enabled_providers: ["test"],
   provider: {
     test: {
       name: "Test",
@@ -217,13 +219,19 @@ const cfg = {
   },
 }
 
-function providerCfg(url: string) {
+function providerCfg(url: string, context = 100_000) {
   return {
     ...cfg,
     provider: {
       ...cfg.provider,
       test: {
         ...cfg.provider.test,
+        models: {
+          "test-model": {
+            ...cfg.provider.test.models["test-model"],
+            limit: { context, output: context ? 10_000 : 0 },
+          },
+        },
         options: {
           ...cfg.provider.test.options,
           baseURL: url,
@@ -236,6 +244,91 @@ function providerCfg(url: string) {
 const overflowBody = { type: "error", error: { code: "context_length_exceeded" } }
 
 describe("session compaction cap", () => {
+  for (const scenario of [
+    { name: "unknown window", context: 0, text: "history", overflow: false, finish: "stop", calls: 1 },
+    {
+      name: "unknown window with provider overflow",
+      context: 0,
+      text: "history",
+      overflow: true,
+      finish: "stop",
+      calls: 3,
+    },
+    { name: "single-pass truncation", context: 100_000, text: "history", overflow: false, finish: "length", calls: 2 },
+    {
+      name: "chunk truncation",
+      context: 100_000,
+      text: "x".repeat(400_000),
+      overflow: false,
+      finish: "length",
+      calls: 1,
+    },
+    { name: "reduce truncation", context: 100_000, text: "history", overflow: true, finish: "length", calls: 3 },
+  ]) {
+    it.live(
+      `compacts without losing history: ${scenario.name}`,
+      () =>
+        provideTmpdirServer(
+          Effect.fnUntraced(function* ({ llm }) {
+            const sessions = yield* Session.Service
+            const compaction = yield* SessionCompaction.Service
+            const prompt = yield* SessionPrompt.Service
+            const chat = yield* sessions.create({})
+            const errors: Array<typeof Session.Event.Error.data.Type> = []
+            const off = yield* (yield* EventV2Bridge.Service).listen((evt) => {
+              if (evt.type !== Session.Event.Error.type) return Effect.void
+              const data = Schema.decodeUnknownSync(Session.Event.Error.data)(evt.data)
+              if (data.sessionID === chat.id) errors.push(data)
+              return Effect.void
+            })
+            yield* Effect.addFinalizer(() => off)
+            const user = yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "code",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: scenario.text }],
+            })
+            if (scenario.overflow) {
+              yield* llm.error(400, overflowBody)
+              yield* llm.text("complete chunk")
+            }
+            yield* llm.push(reply().text("summary").finish(scenario.finish).usage({ input: 0, output: 0 }))
+            if (scenario.name === "single-pass truncation") {
+              yield* llm.push(reply().text("incomplete fallback").finish("length").usage({ input: 0, output: 0 }))
+            }
+            const result = yield* compaction.process({
+              sessionID: chat.id,
+              parentID: user.info.id,
+              messages: yield* sessions.messages({ sessionID: chat.id }),
+              auto: false,
+            })
+            expect(yield* llm.calls).toBe(scenario.calls)
+            const history = yield* sessions.messages({ sessionID: chat.id })
+            expect(history.some((msg) => msg.info.id === user.info.id)).toBe(true)
+            const summary = history.find((msg) => msg.info.role === "assistant" && msg.info.summary)
+            if (scenario.finish === "stop") {
+              expect(result).toBe("continue")
+              expect(summary?.info).toMatchObject({ finish: "stop" })
+              expect(errors).toEqual([])
+              return
+            }
+            expect(result).toBe("stop")
+            expect(summary?.info).toMatchObject({
+              finish: "error",
+              error: { name: "APIError", data: { isRetryable: true, message: expect.stringContaining("cut off") } },
+            })
+            expect(summary?.parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual([
+              expect.stringContaining("cut off"),
+            ])
+            expect(errors).toHaveLength(1)
+          }),
+          { config: (url) => ({ ...providerCfg(url, scenario.context), compaction: { auto: false } }) },
+        ),
+      30_000,
+    )
+  }
+
   for (const scenario of [
     { name: "ordinary overflow", text: "please compact", recovery: false, auto: true, calls: 2 },
     { name: "chunk worker overflow", text: "x".repeat(400_000), recovery: false, auto: true, calls: 1 },
@@ -296,7 +389,7 @@ describe("session compaction cap", () => {
             expect(errors).toEqual([{ sessionID: chat.id, error: summary.info.error }])
             expect(JSON.stringify(summary.info.error)).toContain("Start a new session")
           }),
-          { git: true, config: (url) => ({ ...providerCfg(url), compaction: { auto: scenario.auto } }) },
+          { config: (url) => ({ ...providerCfg(url), compaction: { auto: scenario.auto } }) },
         ),
       30_000,
     )
@@ -368,7 +461,7 @@ describe("session compaction cap", () => {
               history.flatMap((msg) => msg.parts).some((part) => part.type === "compaction" && part.tail_start_id),
             ).toBe(false)
           }),
-          { git: true, config: providerCfg },
+          { config: providerCfg },
         ),
       30_000,
     )
@@ -442,7 +535,7 @@ describe("session compaction cap", () => {
           expect(result.info.error.data.message).toContain("Start a new session")
           expect(errors).toEqual([{ sessionID: chat.id, error: result.info.error }])
         }),
-        { git: true, config: providerCfg },
+        { config: providerCfg },
       ),
     30_000,
   )
@@ -487,7 +580,7 @@ describe("session compaction cap", () => {
           expect(result.info.error).toBeUndefined()
           expect(result.parts.some((p) => p.type === "text" && p.text === "final answer")).toBe(true)
         }),
-        { git: true, config: providerCfg },
+        { config: providerCfg },
       ),
     15_000,
   )

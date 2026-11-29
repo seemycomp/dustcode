@@ -173,6 +173,11 @@ describe("single-turn tool-output pruning", () => {
     { name: "failed", info: { error: new MessageV2.AbortedError({ message: "aborted" }).toObject() } },
     { name: "preflight", info: { finish: undefined } },
     { name: "provider-error", info: { finish: "error" } },
+    { name: "truncated summary", info: { summary: true, finish: "length" } },
+    {
+      name: "aborted summary",
+      info: { summary: true, finish: "error", error: new MessageV2.AbortedError({ message: "aborted" }).toObject() },
+    },
   ]) {
     it.instance(
       `does not count a ${attempt.name} assistant as a completed step`,

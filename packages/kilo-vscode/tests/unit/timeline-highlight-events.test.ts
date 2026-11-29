@@ -36,7 +36,7 @@ const SCRIPT = `
 
 describe("timeline highlight events", () => {
   it("delivers a highlight once and removes its listener", () => {
-    const result = Bun.spawnSync(["bun", "--conditions=browser", "-e", SCRIPT], {
+    const result = Bun.spawnSync([process.execPath, "--conditions=browser", "-e", SCRIPT], {
       cwd: WEBVIEW,
       stdout: "pipe",
       stderr: "pipe",

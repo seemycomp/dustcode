@@ -22,11 +22,46 @@ const TRANSCRIPT_MAX_CHARS = 16_000
 const RATIO = 0.6
 const CONCURRENCY = 3
 const DEPTH = 3
-const OUTPUT = 2_048
+const RESERVE = 2_048
+const UNKNOWN = 50_000
 
 export namespace KiloCompactionChunks {
   export const EMPTY_SUMMARY =
     "Compaction did not run: the model returned an empty summary. Retry with /compact. If it keeps failing, start a new session to continue."
+  const TRUNCATED_SUMMARY =
+    "Compaction did not run: the summary was cut off at the output limit. Retry with /compact. If it keeps failing, start a new session to continue."
+
+  function truncated() {
+    return new MessageV2.APIError({ message: TRUNCATED_SUMMARY, isRetryable: true }).toObject()
+  }
+
+  export function incomplete(error: MessageV2.Assistant["error"]) {
+    return error?.name === "APIError" &&
+      (error.data.message === EMPTY_SUMMARY || error.data.message === TRUNCATED_SUMMARY)
+      ? error.data.message
+      : undefined
+  }
+
+  export function recover(input: {
+    result: SessionProcessor.Result
+    message: MessageV2.Assistant
+    session: Pick<Session.Interface, "removePart" | "updateMessage">
+    error?: MessageV2.Assistant["error"]
+  }) {
+    return Effect.gen(function* () {
+      if (input.message.finish !== "length") return input.result
+      const parts = yield* MessageV2.parts(input.message.id)
+      for (const part of parts) {
+        yield* input.session.removePart({ sessionID: part.sessionID, messageID: part.messageID, partID: part.id })
+      }
+      // Keep a real provider error; the length finish by itself can try the bounded fallback.
+      input.message.error ??= input.error ?? (input.result === "stop" ? truncated() : undefined)
+      input.message.finish = input.message.error ? "error" : undefined
+      input.message.time.completed = input.message.error ? Date.now() : undefined
+      yield* input.session.updateMessage(input.message)
+      return input.message.error ? ("stop" as const) : ("compact" as const)
+    })
+  }
 
   type Chunk = {
     index: number
@@ -69,6 +104,7 @@ export namespace KiloCompactionChunks {
   }
 
   export function needed(input: { cfg: Config.Info; model: Provider.Model; tokens: number; outputTokenMax?: number }) {
+    if (!input.model.limit.context) return false
     const mdl = model(input.model, input.outputTokenMax)
     // Apply 1.3x multiplier to token estimate to compensate for Token.estimate
     // under-counting actual provider tokenizer counts by ~15-30%.
@@ -109,6 +145,7 @@ export namespace KiloCompactionChunks {
   }
 
   export function budget(input: { cfg: Config.Info; model: Provider.Model; outputTokenMax?: number }) {
+    if (!input.model.limit.context) return UNKNOWN
     const mdl = model(input.model, input.outputTokenMax)
     return Math.max(
       1_000,
@@ -117,7 +154,7 @@ export namespace KiloCompactionChunks {
   }
 
   function model(input: Provider.Model, outputTokenMax?: number) {
-    const cap = Math.min(OUTPUT, outputTokenMax ?? OUTPUT)
+    const cap = Math.min(RESERVE, outputTokenMax ?? RESERVE)
     return {
       ...input,
       limit: {
@@ -245,18 +282,26 @@ export namespace KiloCompactionChunks {
 
   function run(input: Input & { data: LLM.StreamInput["messages"]; text: string }) {
     return Effect.gen(function* () {
+      const mdl = input.outputTokenMax
+        ? {
+            ...input.model,
+            limit: {
+              ...input.model.limit,
+              output: ProviderTransform.maxOutputTokens(input.model, input.outputTokenMax),
+            },
+          }
+        : input.model
       const msg = yield* input.session.updateMessage(assistant({ base: input.target, sessionID: input.sessionID }))
-      const mdl = model(input.model, input.outputTokenMax)
-      const worker = yield* input.processors.create({ assistantMessage: msg, sessionID: input.sessionID, model: mdl })
-      const opts = input.agent.options
-      // agent.options feeds into providerOptions; strip maxOutputTokens
-      // so it does not leak into the wire body. The output cap is enforced
-      // independently via the constrained model and llm.ts re-cap.
-      const agent = { ...input.agent, options: opts ?? {} }
       const out = yield* Effect.gen(function* () {
+        const worker = yield* input.processors.create({
+          assistantMessage: msg,
+          sessionID: input.sessionID,
+          model: mdl,
+        })
+        const { maxOutputTokens: _cap, ...options } = input.agent.options ?? {}
         const result = yield* worker.process({
           user: input.user,
-          agent,
+          agent: { ...input.agent, options },
           sessionID: input.sessionID,
           tools: {},
           system: [],
@@ -267,26 +312,25 @@ export namespace KiloCompactionChunks {
         return {
           result,
           output: text(worker.message, parts),
+          finish: worker.message.finish,
           error: worker.message.error ?? worker.compactError?.(),
         }
       }).pipe(
         Effect.ensuring(
-          input.session.removeMessage({ sessionID: input.sessionID, messageID: worker.message.id }).pipe(Effect.ignore),
+          input.session.removeMessage({ sessionID: input.sessionID, messageID: msg.id }).pipe(Effect.ignore),
         ),
       )
       const result = out.result
       const output = out.output
-      if (result !== "continue") return { result, output: undefined, error: out.error }
+      if (out.error)
+        return { result: result === "compact" ? result : ("stop" as const), output: undefined, error: out.error }
+      if (out.finish === "length") return { result: "stop" as const, output: undefined, error: truncated() }
+      if (result !== "continue") return { result, output: undefined, error: undefined }
       if (!output)
         return {
           result: "stop" as const,
           output: undefined,
-          error:
-            out.error ??
-            new MessageV2.APIError({
-              message: EMPTY_SUMMARY,
-              isRetryable: true,
-            }).toObject(),
+          error: new MessageV2.APIError({ message: EMPTY_SUMMARY, isRetryable: true }).toObject(),
         }
       return { result, output, error: undefined }
     })
@@ -344,7 +388,7 @@ export namespace KiloCompactionChunks {
   ): Effect.Effect<Output, never, Database.Service> {
     return Effect.gen(function* () {
       const result = yield* run({ ...input, data: [], text: input.prompt(context({ summaries: input.summaries })) })
-      if (result.result === "continue") return result
+      if (result.result === "continue" || fatal(result)) return result
       if (input.depth >= DEPTH || input.summaries.length <= 1) return result
 
       const size = Math.ceil(input.summaries.length / 2)

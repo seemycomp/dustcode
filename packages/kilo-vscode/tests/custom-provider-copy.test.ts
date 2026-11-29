@@ -106,6 +106,7 @@ it("copies only custom providers into an editable new-provider dialog without ch
       await check.poll(() => page.evaluate(() => document.body.dataset.saved)).toBeTruthy()
       const saved = await page.evaluate(() => JSON.parse(document.body.dataset.saved!))
       expect(saved.providerID).toBe("new-provider")
+      expect(saved.scope).toBe("project-a")
       expect(saved.config).toEqual({
         npm: "@ai-sdk/anthropic",
         name: "Custom Source",
@@ -211,6 +212,20 @@ it("copies only custom providers into an editable new-provider dialog without ch
     expect(environmentProbe.providerID).toBe("env")
     expect(environmentProbe.env).toBeUndefined()
     expect(environmentProbe.apiKey).toBeUndefined()
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent("fixture-response", { detail: { type: "providersReset", scope: "project-b" } }),
+      ),
+    )
+    await check(page.getByRole("dialog")).toHaveCount(0)
+    await check(page.getByText("Environment Source", { exact: true })).toHaveCount(0)
+    await page.getByText("Open unrelated dialog").click()
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent("fixture-response", { detail: { type: "providersReset", scope: "project-a-again" } }),
+      ),
+    )
+    await check(page.getByText("Unrelated dialog fixture")).toBeVisible()
 
     for (const width of [1100, 420]) {
       await page.setViewportSize({ width, height: 900 })

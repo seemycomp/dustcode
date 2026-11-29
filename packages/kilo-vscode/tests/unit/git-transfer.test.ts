@@ -1,49 +1,53 @@
-import { describe, expect, it, beforeEach, afterEach } from "bun:test"
+import { describe, expect, test, beforeEach, afterEach } from "bun:test"
 import * as fs from "fs/promises"
 import * as path from "path"
 import * as os from "os"
-import * as cp from "child_process"
-import { capture, apply } from "../../src/agent-manager/git-transfer"
+import { exec } from "../../src/util/process"
+import { binary, integration as it, timeout } from "../fixtures/git"
+import * as transfer from "../../src/agent-manager/git-transfer"
 
-function git(args: string[], cwd: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    cp.execFile("git", args, { cwd, encoding: "utf8" }, (err, stdout) => {
-      if (err) reject(err)
-      else resolve(stdout.trim())
-    })
-  })
+async function git(args: string[], cwd: string): Promise<string> {
+  const config = ["-c", "user.name=Test", "-c", "user.email=test@test.com", "-c", "commit.gpgsign=false"]
+  return (await exec(binary, [...config, ...args], { cwd })).stdout.trim()
 }
 
 const noop = () => {}
 
 describe("git-transfer", () => {
+  let root: string
   let dir: string
+  let target: string
+
+  const capture = () => transfer.capture(dir, noop, binary)
+  const apply = (snapshot: transfer.GitSnapshot) => transfer.apply(snapshot, target, noop, binary)
 
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), "git-transfer-test-"))
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "git-transfer-test-"))
+    dir = path.join(root, "source")
+    target = path.join(root, "target")
+    await fs.mkdir(dir)
     await git(["init", "-b", "main"], dir)
-    await git(["config", "user.email", "test@test.com"], dir)
-    await git(["config", "user.name", "Test"], dir)
+    await git(["config", "core.autocrlf", "false"], dir)
     // Initial commit so HEAD exists
     await fs.writeFile(path.join(dir, "init.txt"), "init\n")
     await git(["add", "."], dir)
     await git(["commit", "-m", "initial"], dir)
-  })
+  }, timeout)
 
   afterEach(async () => {
-    await fs.rm(dir, { recursive: true, force: true })
+    await fs.rm(root, { recursive: true, force: true })
   })
 
   describe("capture", () => {
     it("captures branch and head", async () => {
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       expect(snapshot.branch).toBe("main")
       expect(snapshot.head).toMatch(/^[0-9a-f]{40}$/)
     })
 
     it("captures unstaged changes", async () => {
       await fs.writeFile(path.join(dir, "init.txt"), "modified\n")
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       expect(snapshot.unstaged).toContain("modified")
       expect(snapshot.staged).toBeNull()
     })
@@ -51,7 +55,7 @@ describe("git-transfer", () => {
     it("captures staged changes", async () => {
       await fs.writeFile(path.join(dir, "init.txt"), "staged\n")
       await git(["add", "init.txt"], dir)
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       expect(snapshot.staged).toContain("staged")
       expect(snapshot.unstaged).toBeNull()
     })
@@ -60,14 +64,14 @@ describe("git-transfer", () => {
       await fs.writeFile(path.join(dir, "init.txt"), "staged\n")
       await git(["add", "init.txt"], dir)
       await fs.writeFile(path.join(dir, "init.txt"), "unstaged on top\n")
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       expect(snapshot.staged).toContain("staged")
       expect(snapshot.unstaged).toContain("unstaged on top")
     })
 
     it("captures untracked files", async () => {
       await fs.writeFile(path.join(dir, "new.txt"), "brand new\n")
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       expect(snapshot.untracked).toHaveLength(1)
       expect(snapshot.untracked[0].path).toBe("new.txt")
       expect(snapshot.untracked[0].content.toString()).toBe("brand new\n")
@@ -76,7 +80,7 @@ describe("git-transfer", () => {
     it("captures untracked files in subdirectories", async () => {
       await fs.mkdir(path.join(dir, "sub"), { recursive: true })
       await fs.writeFile(path.join(dir, "sub", "deep.txt"), "deep\n")
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       expect(snapshot.untracked).toHaveLength(1)
       expect(snapshot.untracked[0].path).toBe("sub/deep.txt")
     })
@@ -85,7 +89,7 @@ describe("git-transfer", () => {
       await git(["config", "core.quotePath", "true"], dir)
       await fs.writeFile(path.join(dir, "résumé.txt"), "accented\n")
       await fs.writeFile(path.join(dir, "报价.txt"), "cjk\n")
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       const files = snapshot.untracked.map((f) => [f.path, f.content.toString()]).sort()
       expect(files).toEqual([
         ["résumé.txt", "accented\n"],
@@ -93,14 +97,14 @@ describe("git-transfer", () => {
       ])
     })
 
-    it.skipIf(process.platform === "win32")("captures untracked files whose name ends with a space", async () => {
+    test.skipIf(process.platform === "win32")("captures untracked files whose name ends with a space", async () => {
       await fs.writeFile(path.join(dir, "notes.txt "), "spaced\n")
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       expect(snapshot.untracked.map((f) => [f.path, f.content.toString()])).toEqual([["notes.txt ", "spaced\n"]])
     })
 
     it("returns null patches when working tree is clean", async () => {
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       expect(snapshot.unstaged).toBeNull()
       expect(snapshot.staged).toBeNull()
       expect(snapshot.untracked).toHaveLength(0)
@@ -108,23 +112,15 @@ describe("git-transfer", () => {
   })
 
   describe("apply", () => {
-    let target: string
-
     beforeEach(async () => {
       // Create a target as a git worktree from the same repo (same commit)
-      target = path.join(os.tmpdir(), `git-transfer-target-${Date.now()}`)
       await git(["worktree", "add", "-b", "test-wt", target, "HEAD"], dir)
-    })
-
-    afterEach(async () => {
-      await git(["worktree", "remove", "--force", target], dir).catch(() => {})
-      await fs.rm(target, { recursive: true, force: true }).catch(() => {})
-    })
+    }, timeout)
 
     it("applies unstaged changes", async () => {
       await fs.writeFile(path.join(dir, "init.txt"), "modified\n")
-      const snapshot = await capture(dir, noop)
-      const result = await apply(snapshot, target, noop)
+      const snapshot = await capture()
+      const result = await apply(snapshot)
       expect(result.ok).toBe(true)
       const content = await fs.readFile(path.join(target, "init.txt"), "utf8")
       expect(content).toBe("modified\n")
@@ -136,7 +132,7 @@ describe("git-transfer", () => {
     it("writes untracked files with non-ASCII names", async () => {
       await git(["config", "core.quotePath", "true"], dir)
       await fs.writeFile(path.join(dir, "résumé.txt"), "accented\n")
-      const result = await apply(await capture(dir, noop), target, noop)
+      const result = await apply(await capture())
       expect(result.ok).toBe(true)
       expect(await fs.readFile(path.join(target, "résumé.txt"), "utf8")).toBe("accented\n")
     })
@@ -144,8 +140,8 @@ describe("git-transfer", () => {
     it("applies staged changes and re-stages them", async () => {
       await fs.writeFile(path.join(dir, "init.txt"), "staged\n")
       await git(["add", "init.txt"], dir)
-      const snapshot = await capture(dir, noop)
-      const result = await apply(snapshot, target, noop)
+      const snapshot = await capture()
+      const result = await apply(snapshot)
       expect(result.ok).toBe(true)
       const content = await fs.readFile(path.join(target, "init.txt"), "utf8")
       expect(content).toBe("staged\n")
@@ -159,9 +155,9 @@ describe("git-transfer", () => {
       await fs.writeFile(path.join(dir, "renamed.txt"), "unstaged after rename\n")
       const tree = await git(["write-tree"], dir)
       const status = await git(["status", "--porcelain"], dir)
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
 
-      expect(await apply(snapshot, target, noop)).toEqual({ ok: true })
+      expect(await apply(snapshot)).toEqual({ ok: true })
 
       expect(await git(["write-tree"], target)).toBe(tree)
       expect(await git(["ls-files"], target)).toBe("renamed.txt")
@@ -177,9 +173,9 @@ describe("git-transfer", () => {
       await git(["rm", "init.txt"], dir)
       const tree = await git(["write-tree"], dir)
       const status = await git(["status", "--porcelain"], dir)
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
 
-      expect(await apply(snapshot, target, noop)).toEqual({ ok: true })
+      expect(await apply(snapshot)).toEqual({ ok: true })
 
       expect(await git(["write-tree"], target)).toBe(tree)
       expect(await git(["diff"], target)).toBe("")
@@ -189,15 +185,15 @@ describe("git-transfer", () => {
       expect(await git(["status", "--porcelain"], dir)).toBe(status)
     })
 
-    it.skipIf(process.platform === "win32")("preserves a staged executable mode change", async () => {
+    test.skipIf(process.platform === "win32")("preserves a staged executable mode change", async () => {
       await git(["config", "core.fileMode", "true"], dir)
       await fs.chmod(path.join(dir, "init.txt"), 0o755)
       await git(["add", "init.txt"], dir)
       const tree = await git(["write-tree"], dir)
       const status = await git(["status", "--porcelain"], dir)
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
 
-      expect(await apply(snapshot, target, noop)).toEqual({ ok: true })
+      expect(await apply(snapshot)).toEqual({ ok: true })
 
       expect(await git(["write-tree"], target)).toBe(tree)
       expect(await git(["ls-files", "--stage"], target)).toStartWith("100755 ")
@@ -215,11 +211,11 @@ describe("git-transfer", () => {
       await fs.writeFile(path.join(dir, "binary.dat"), unstaged)
       const tree = await git(["write-tree"], dir)
       const status = await git(["status", "--porcelain"], dir)
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
 
       expect(snapshot.staged).toContain("GIT binary patch")
       expect(snapshot.unstaged).toContain("GIT binary patch")
-      expect(await apply(snapshot, target, noop)).toEqual({ ok: true })
+      expect(await apply(snapshot)).toEqual({ ok: true })
 
       expect(await git(["write-tree"], target)).toBe(tree)
       expect(await fs.readFile(path.join(target, "binary.dat"))).toEqual(unstaged)
@@ -232,11 +228,11 @@ describe("git-transfer", () => {
     it("rejects a staged transfer when the destination index and working tree disagree", async () => {
       await fs.writeFile(path.join(dir, "init.txt"), "staged\n")
       await git(["add", "init.txt"], dir)
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       await fs.writeFile(path.join(target, "init.txt"), "destination changes\n")
       const tree = await git(["write-tree"], target)
 
-      const result = await apply(snapshot, target, noop)
+      const result = await apply(snapshot)
 
       expect(result.ok).toBe(false)
       expect(result.error).toContain("Staged patch failed")
@@ -248,8 +244,8 @@ describe("git-transfer", () => {
 
     it("writes untracked files", async () => {
       await fs.writeFile(path.join(dir, "new.txt"), "brand new\n")
-      const snapshot = await capture(dir, noop)
-      const result = await apply(snapshot, target, noop)
+      const snapshot = await capture()
+      const result = await apply(snapshot)
       expect(result.ok).toBe(true)
       const content = await fs.readFile(path.join(target, "new.txt"), "utf8")
       expect(content).toBe("brand new\n")
@@ -258,8 +254,8 @@ describe("git-transfer", () => {
     it("creates subdirectories for untracked files", async () => {
       await fs.mkdir(path.join(dir, "a", "b"), { recursive: true })
       await fs.writeFile(path.join(dir, "a", "b", "c.txt"), "nested\n")
-      const snapshot = await capture(dir, noop)
-      const result = await apply(snapshot, target, noop)
+      const snapshot = await capture()
+      const result = await apply(snapshot)
       expect(result.ok).toBe(true)
       const content = await fs.readFile(path.join(target, "a", "b", "c.txt"), "utf8")
       expect(content).toBe("nested\n")
@@ -267,35 +263,27 @@ describe("git-transfer", () => {
 
     it("returns error when patch cannot be applied", async () => {
       await fs.writeFile(path.join(dir, "init.txt"), "modified\n")
-      const snapshot = await capture(dir, noop)
+      const snapshot = await capture()
       // Make target diverge so the patch fails
       await fs.writeFile(path.join(target, "init.txt"), "conflicting\n")
       await git(["add", "init.txt"], target)
       await git(["commit", "-m", "diverge"], target)
-      const result = await apply(snapshot, target, noop)
+      const result = await apply(snapshot)
       expect(result.ok).toBe(false)
       expect(result.error).toBeDefined()
     })
 
     it("applies empty snapshot without error", async () => {
-      const snapshot = await capture(dir, noop)
-      const result = await apply(snapshot, target, noop)
+      const snapshot = await capture()
+      const result = await apply(snapshot)
       expect(result.ok).toBe(true)
     })
   })
 
   describe("round-trip", () => {
-    let target: string
-
     beforeEach(async () => {
-      target = path.join(os.tmpdir(), `git-transfer-rt-${Date.now()}`)
-      await git(["worktree", "add", "-b", `rt-${Date.now()}`, target, "HEAD"], dir)
-    })
-
-    afterEach(async () => {
-      await git(["worktree", "remove", "--force", target], dir).catch(() => {})
-      await fs.rm(target, { recursive: true, force: true }).catch(() => {})
-    })
+      await git(["worktree", "add", "-b", "test-wt", target, "HEAD"], dir)
+    }, timeout)
 
     it("preserves staged + unstaged + untracked in one round-trip", async () => {
       // Stage a change
@@ -308,8 +296,8 @@ describe("git-transfer", () => {
       const tree = await git(["write-tree"], dir)
       const status = await git(["status", "--porcelain"], dir)
 
-      const snapshot = await capture(dir, noop)
-      const result = await apply(snapshot, target, noop)
+      const snapshot = await capture()
+      const result = await apply(snapshot)
       expect(result.ok).toBe(true)
 
       // Unstaged content should be the working tree version
@@ -333,7 +321,7 @@ describe("git-transfer", () => {
       await fs.writeFile(path.join(dir, "new.txt"), "new\n")
       const before = await git(["status", "--porcelain"], dir)
 
-      await capture(dir, noop)
+      await capture()
 
       const after = await git(["status", "--porcelain"], dir)
       expect(after).toBe(before)

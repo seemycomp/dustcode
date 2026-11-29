@@ -20,6 +20,16 @@ import type { Provider } from "@/provider/provider"
 import type { Auth } from "@/auth"
 import type { Config } from "@/config/config"
 import { organization, token } from "./catalog"
+import {
+  dropBlankEndpoint,
+  EndpointConfigError,
+  nonblank,
+  parseAzureResourceName,
+  parseVertexLocation,
+  resolveVertexLocation,
+  vertexEndpointDerived,
+  vertexTemplate,
+} from "@opencode-ai/core/kilocode/provider-endpoint"
 
 /** Default timeout (ms) for provider HTTP requests (connection phase). */
 export const REQUEST_TIMEOUT_MS = 300_000 // 5 minutes
@@ -270,12 +280,10 @@ export function patchCustomLoaderResult(
       break
     case "azure": {
       // Extend env var lookup for Azure baseURL / resource name
-      const url = result.options.baseURL ?? env["AZURE_OPENAI_ENDPOINT"]
-      const resource = (() => {
-        const name = result.options.resourceName
-        if (typeof name === "string" && name.trim() !== "") return name
-        return env["AZURE_RESOURCE_NAME"] ?? env["AZURE_OPENAI_RESOURCE_NAME"]
-      })()
+      const url = [result.options.baseURL, env.AZURE_OPENAI_ENDPOINT].find(nonblank)
+      const resource = [result.options.resourceName, env.AZURE_RESOURCE_NAME, env.AZURE_OPENAI_RESOURCE_NAME].find(
+        nonblank,
+      )
       if (url) {
         result.options.baseURL = url
         delete result.options.resourceName
@@ -288,6 +296,42 @@ export function patchCustomLoaderResult(
     // gitlab User-Agent and cloudflare error message are patched inline
     // in provider.ts with single-line kilocode_change markers
   }
+}
+
+export function endpointConfig(id: string, options: Record<string, unknown>) {
+  if (id !== "azure" && id !== "google-vertex" && id !== "google-vertex-anthropic") return options
+  const next = { ...options }
+  dropBlankEndpoint(next)
+  const field = id === "azure" ? "resourceName" : "location"
+  if (typeof next[field] === "string" && !nonblank(next[field])) delete next[field]
+  return next
+}
+
+export function resolveEndpointOptions(
+  model: Provider.Model,
+  options: Record<string, unknown>,
+  env: Record<string, string | undefined>,
+) {
+  const id: string = model.providerID
+  const vertex = id === "google-vertex" || id === "google-vertex-anthropic"
+  const azure = id === "azure" || model.api.npm === "@ai-sdk/azure"
+  if (!vertex && !azure) return
+  dropBlankEndpoint(options)
+  const url = [options.baseURL, model.api.url].find(nonblank)
+  if (vertex && vertexEndpointDerived(url)) {
+    options.location = parseVertexLocation(resolveVertexLocation(options.location, env, id))
+    if (!url && model.api.npm.includes("@ai-sdk/openai-compatible") && nonblank(options.project)) {
+      options.baseURL = vertexTemplate
+    }
+  }
+  if (!azure || url) return
+  const name = [options.resourceName, env.AZURE_RESOURCE_NAME, env.AZURE_OPENAI_RESOURCE_NAME].find(nonblank)
+  if (name) options.resourceName = parseAzureResourceName(name)
+  else if (id === "azure") {
+    throw new EndpointConfigError(
+      "Azure resource name or endpoint is missing. Set AZURE_RESOURCE_NAME, AZURE_OPENAI_RESOURCE_NAME, AZURE_OPENAI_ENDPOINT, or reconnect the azure provider.",
+    )
+  } else delete options.resourceName
 }
 
 // ---------------------------------------------------------------------------

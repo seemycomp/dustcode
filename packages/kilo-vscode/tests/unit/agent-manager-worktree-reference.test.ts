@@ -261,6 +261,8 @@ describe("Agent Manager worktree references", () => {
     const text = `Compare @${ref.path} with @src/a.ts`
     scope.mention.seedFromText(text)
     expect(scope.mention.mentionedPaths()).toEqual(new Set([ref.path, "src/a.ts"]))
+    expect(scope.mention.parseFileAttachments(text).map((part) => part.source?.path)).toEqual([ref.path])
+    scope.mention.addPaths(["src/a.ts"], "/repo")
     const files = scope.mention.parseFileAttachments(text)
     expect(files).toHaveLength(2)
     expect(files.filter((file) => file.url.startsWith("file:"))).toMatchObject([{ source: { path: "src/a.ts" } }])

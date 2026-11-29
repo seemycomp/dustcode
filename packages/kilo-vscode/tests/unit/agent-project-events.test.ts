@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { createRoot } from "solid-js"
 import { ProjectScope } from "../../src/agent-manager/project/scope"
 import { ProjectContext } from "../../src/agent-manager/project/context"
-import type { PanelHandle } from "../../src/agent-manager/host"
+import { ManagerPresentations } from "../../src/agent-manager/presentations"
 import { backgroundCreated } from "../../webview-ui/agent-manager/project/local-tabs"
 import { createProjectStore } from "../../webview-ui/agent-manager/project/store"
 
@@ -35,15 +35,16 @@ describe("Agent Manager project event ownership", () => {
     let qualifier: (() => string | undefined) | undefined
     const provider = Object.assign(Object.create(AgentManagerProvider.prototype), {
       projectScope: scope,
+      presentations: new ManagerPresentations(),
       contexts: { active: () => ({ id: "a" }) },
       host: {
         capture: () => undefined,
         openPanel: (opts: { sessionProject: () => string | undefined }) => {
           qualifier = opts.sessionProject
-          return {} as PanelHandle
+          return {}
         },
       },
-      attachPanel: () => undefined,
+      attachPresentation: () => undefined,
       log: () => undefined,
     })
     provider.openPanel(true)

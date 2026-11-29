@@ -1,7 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
 import { Cause, Effect, Exit, Fiber, Scope } from "effect"
-import { SessionID, PartID } from "@/session/schema"
+import { SessionID, PartID, type MessageID } from "@/session/schema"
 import { MessageV2 } from "@/session/message-v2"
 import { Session } from "@/session/session"
 import { Agent } from "@/agent/agent"
@@ -617,12 +617,38 @@ export namespace KiloSessionPrompt {
     return { exhausted: true as const, error }
   }
 
-  /**
-   * Returns true when `msgs` contains at least one completed, error-free summary
-   * assistant.
-   */
+  export function settleCompaction(input: {
+    sessions: Pick<Session.Interface, "messages" | "removePart" | "updateMessage">
+    sessionID: SessionID
+    parentID: MessageID
+  }) {
+    return Effect.gen(function* () {
+      const msgs = yield* input.sessions.messages({ sessionID: input.sessionID })
+      const summaries = msgs.filter(
+        (msg) => msg.info.role === "assistant" && msg.info.summary && msg.info.parentID === input.parentID,
+      )
+      if (hasCompletedSummary(summaries)) return
+
+      // Stop can arrive before an assistant exists: remove only the interrupted marker.
+      const parent = msgs.find((msg) => msg.info.id === input.parentID)
+      const part = parent?.parts.find((part) => part.type === "compaction")
+      if (part)
+        yield* input.sessions.removePart({ sessionID: input.sessionID, messageID: input.parentID, partID: part.id })
+      for (const { info } of summaries) {
+        if (info.role !== "assistant") continue
+        info.error ??= MessageV2.fromError(new DOMException("Aborted", "AbortError"), {
+          providerID: info.providerID,
+          aborted: true,
+        })
+        info.finish = "error"
+        info.time.completed ??= Date.now()
+        yield* input.sessions.updateMessage(info)
+      }
+    }).pipe(Effect.ignore)
+  }
+
   export function hasCompletedSummary(msgs: MessageV2.WithParts[]): boolean {
-    return msgs.some((m) => m.info.role === "assistant" && m.info.summary === true && !!m.info.finish && !m.info.error)
+    return msgs.some((msg) => KiloSessionMessageOrder.completedSummary(msg.info))
   }
 
   /**
@@ -643,7 +669,7 @@ export namespace KiloSessionPrompt {
   export function trimBeforeLastSummary(msgs: MessageV2.WithParts[]): MessageV2.WithParts[] {
     const summary = msgs.reduce<{ msg: MessageV2.WithParts; index: number } | undefined>((latest, msg, index) => {
       const info = msg.info
-      if (info.role !== "assistant" || info.summary !== true || !info.finish || info.error) return latest
+      if (!KiloSessionMessageOrder.completedSummary(info)) return latest
       if (!latest || KiloSessionMessageOrder.compare(msg, latest.msg, index, latest.index) > 0) return { msg, index }
       return latest
     }, undefined)

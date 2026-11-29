@@ -41,6 +41,7 @@ type Handlers = {
 export function createProviderAction(vscode: Transport) {
   const pending = new Map<string, Handlers & { timer?: ReturnType<typeof setTimeout> }>()
   const unsubscribe = vscode.onMessage((message) => {
+    if (message.type === "providersReset") return clear()
     if (!("requestId" in message)) return
     if (
       message.type !== "providerOAuthReady" &&

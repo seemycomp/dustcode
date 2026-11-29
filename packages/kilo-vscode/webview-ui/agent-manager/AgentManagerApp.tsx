@@ -1078,7 +1078,7 @@ const AgentManagerContent: Component = () => {
       scope: id,
       direction,
       selected: session.selectedAgent,
-      select: session.selectAgent,
+      select: (name, scope) => session.selectAgent(name, scope, true),
     })
   }
 
@@ -2307,7 +2307,11 @@ const AgentManagerContent: Component = () => {
     >
       <Show when={compact && detail() && !history()}>
         <div class="am-presentation-toolbar">
-          <IconButton icon="arrow-left" aria-label="Projects and sessions" onClick={() => setDetail(false)} />
+          <IconButton
+            icon="arrow-left"
+            aria-label={t("agentManager.sidebar.projectsAndSessions")}
+            onClick={() => setDetail(false)}
+          />
         </div>
       </Show>
       <div

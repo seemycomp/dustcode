@@ -4,8 +4,8 @@
 
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
-import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { describe, expect, spyOn } from "bun:test"
+import { Deferred, Effect, Fiber, Layer } from "effect"
 import { Database } from "@opencode-ai/core/database/database"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { BackgroundJob } from "../../src/background/job"
@@ -48,6 +48,7 @@ import { Snapshot } from "../../src/snapshot"
 import { ToolRegistry } from "../../src/tool/registry"
 import { Truncate } from "../../src/tool/truncate"
 import { KiloSessions } from "../../src/kilo-sessions/kilo-sessions"
+import { KiloSessionMessageOrder } from "../../src/kilocode/session/message-order"
 import * as Log from "@opencode-ai/core/util/log"
 import { MemoryService } from "@kilocode/kilo-memory/effect/service"
 import { provideTmpdirServer } from "../fixture/fixture"
@@ -321,6 +322,44 @@ const file = Effect.fn("prompt-safety.file")(function* (
 })
 
 describe("SessionPrompt compaction safety", () => {
+  it.instance("Stop during model lookup removes only the selected compaction marker", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const provider = yield* ProviderSvc.Service
+      const chat = yield* sessions.create({})
+      const tasks = []
+      for (const text of ["selected", "keep pending"]) {
+        const msg = yield* user(chat.id, text)
+        tasks.push(
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: msg.id,
+            sessionID: chat.id,
+            type: "compaction",
+            auto: false,
+          }),
+        )
+      }
+      const ready = yield* Deferred.make<void>()
+      using lookup = spyOn(provider, "getModel").mockReturnValueOnce(
+        Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.never)),
+      )
+      const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      yield* Deferred.await(ready).pipe(Effect.timeout("10 seconds"))
+      yield* prompt.cancel(chat.id)
+      yield* Fiber.await(fiber)
+      const history = yield* sessions.messages({ sessionID: chat.id })
+      expect(KiloSessionMessageOrder.latest(history).tasks).toEqual(tasks.slice(1))
+      expect(history.flatMap((msg) => msg.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])))).toEqual([
+        "selected",
+        "keep pending",
+      ])
+      expect(history.some((msg) => msg.info.role === "assistant" && msg.info.summary)).toBe(false)
+    }),
+    { timeout: 30_000 },
+  )
+
   it.live("prunes a single-turn subagent payload before the provider request", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {

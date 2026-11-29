@@ -32,7 +32,11 @@ function setup(opts: { workspace?: string; projects?: StoredProject[]; expanded?
       exists: () => true,
       state: (root) => {
         created.push(root)
-        return { root, flush: async () => {} } as unknown as WorktreeStateManager
+        return {
+          root,
+          getWorktrees: () => [{ path: `${root}/tree` }],
+          flush: async () => {},
+        } as unknown as WorktreeStateManager
       },
     },
   })
@@ -52,6 +56,15 @@ describe("ProjectContexts", () => {
     const { contexts } = setup()
     expect(contexts.active()).toBeUndefined()
     expect(contexts.snapshots()).toEqual([])
+  })
+
+  it("keeps inactive roots and known worktrees available for the approval sweep", () => {
+    const extra = stored("prj-extra")
+    const { contexts } = setup({ workspace: WORKSPACE, projects: [extra] })
+    expect(new Set(contexts.directories())).toEqual(new Set([WORKSPACE, extra.root]))
+    contexts.activate(extra.id)?.stateManager()
+    contexts.activate(PINNED)
+    expect(new Set(contexts.directories())).toEqual(new Set([WORKSPACE, extra.root, `${extra.root}/tree`]))
   })
 
   it("falls back to the first registry project without a workspace", () => {

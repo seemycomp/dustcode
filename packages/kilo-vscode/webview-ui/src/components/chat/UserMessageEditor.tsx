@@ -36,7 +36,6 @@ export function UserMessageEditor(props: {
     },
     selectAgent: (name: string) => {
       setAgent(name)
-      setModel(session.modelForAgent(name) ?? model())
       setVariant(session.variantForAgent(name, model()))
     },
     selectVariant: (value: string | undefined) => setVariant(value),

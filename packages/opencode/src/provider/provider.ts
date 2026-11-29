@@ -48,9 +48,24 @@ import {
   buildTimeoutSignal,
   requestTimeout,
   wrapFirstByte,
+  endpointConfig,
+  resolveEndpointOptions,
 } from "@/kilocode/provider/provider"
 import * as ModelsRefresh from "@/kilocode/provider/models-refresh"
-import { bedrockAuth, providerKey, vertexAuth, vertexCredentials, vertexOptions } from "@/kilocode/provider/cloud-auth"
+import {
+  bedrockAuth,
+  providerKey,
+  vertexAuth,
+  vertexAuthFetch,
+  vertexCredentials,
+  vertexOptions,
+} from "@/kilocode/provider/cloud-auth"
+import {
+  EndpointConfigError,
+  nonblank,
+  normalizeVertexLocation,
+  resolveVertexLocation,
+} from "@opencode-ai/core/kilocode/provider-endpoint"
 // kilocode_change end
 import { ProviderError } from "./error"
 
@@ -290,18 +305,6 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
           })
       // kilocode_change end
 
-      if (!resource && !endpoint) {
-        // kilocode_change
-        return {
-          autoload: false,
-          async getModel() {
-            throw new Error(
-              "Azure resource name or endpoint is missing. Set AZURE_RESOURCE_NAME, AZURE_OPENAI_RESOURCE_NAME, AZURE_OPENAI_ENDPOINT, or reconnect the azure provider.", // kilocode_change
-            )
-          },
-        }
-      }
-
       return {
         autoload: false,
         async getModel(sdk: any, modelID: string, options?: Record<string, any>) {
@@ -313,7 +316,7 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
         vars(_options): Record<string, string> {
           if (resource) {
             return {
-              AZURE_RESOURCE_NAME: resource,
+              AZURE_RESOURCE_NAME: resource.trim(), // kilocode_change
             }
           }
           return {}
@@ -549,46 +552,28 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
         env["GCP_PROJECT"] ??
         env["GCLOUD_PROJECT"]
 
-      const location = String(
-        provider.options?.location ??
-          stored?.location ?? // kilocode_change
-          env["GOOGLE_VERTEX_LOCATION"] ??
-          env["GOOGLE_CLOUD_LOCATION"] ??
-          env["VERTEX_LOCATION"] ??
-          "us-central1",
+      // kilocode_change start - defer validation until the selected endpoint is prepared
+      const location = resolveVertexLocation(
+        [provider.options?.location, stored?.location].find(nonblank),
+        env,
+        "google-vertex",
       )
-
-      const autoload = Boolean(project)
-      if (!autoload) return { autoload: false }
+      // kilocode_change end
       return {
-        autoload: true,
-        vars(_options: Record<string, any>) {
+        autoload: Boolean(project), // kilocode_change
+        vars(options: Record<string, unknown>) {
+          // kilocode_change
+          const region = normalizeVertexLocation(nonblank(options.location) ? options.location : location) // kilocode_change
           return {
             ...(project && { GOOGLE_VERTEX_PROJECT: project }),
-            GOOGLE_VERTEX_LOCATION: location,
-            GOOGLE_VERTEX_ENDPOINT: googleVertexEndpoint(location),
+            ...(region && { GOOGLE_VERTEX_LOCATION: region, GOOGLE_VERTEX_ENDPOINT: googleVertexEndpoint(region) }), // kilocode_change
           }
         },
         options: {
           project,
           location,
           ...(stored ? vertexCredentials(stored.credentials) : {}), // kilocode_change
-          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-            const { GoogleAuth } = await import("google-auth-library")
-            // kilocode_change start - authenticate OpenAI-compatible Vertex endpoints with stored credentials
-            const auth = new GoogleAuth({
-              scopes: ["https://www.googleapis.com/auth/cloud-platform"],
-              ...(stored ? { credentials: stored.credentials } : {}),
-            })
-            // kilocode_change end
-            const client = await auth.getClient()
-            const token = await client.getAccessToken()
-
-            const headers = new Headers(init?.headers)
-            headers.set("Authorization", `Bearer ${token.token}`)
-
-            return fetch(input, { ...init, headers })
-          },
+          fetch: vertexAuthFetch(stored?.credentials), // kilocode_change
         },
         async getModel(sdk: any, modelID: string) {
           const id = String(modelID).trim()
@@ -596,26 +581,22 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
         },
       }
     }),
-    "google-vertex-anthropic": Effect.fnUntraced(function* () {
+    // kilocode_change start - configured project/location win; build REP after validation
+    "google-vertex-anthropic": Effect.fnUntraced(function* (provider: Info) {
       const env = yield* dep.env()
-      const project = env["GOOGLE_CLOUD_PROJECT"] ?? env["GCP_PROJECT"] ?? env["GCLOUD_PROJECT"]
-      const location = env["GOOGLE_CLOUD_LOCATION"] ?? env["VERTEX_LOCATION"] ?? "global"
-      const autoload = Boolean(project)
-      if (!autoload) return { autoload: false }
-      const baseURL = googleVertexAnthropicBaseURL(project, location)
+      const project =
+        provider.options?.project ?? env["GOOGLE_CLOUD_PROJECT"] ?? env["GCP_PROJECT"] ?? env["GCLOUD_PROJECT"]
+      const location = resolveVertexLocation(provider.options?.location, env, "google-vertex-anthropic")
       return {
-        autoload: true,
-        options: {
-          project,
-          location,
-          ...(baseURL && { baseURL }),
-        },
+        autoload: Boolean(project),
+        options: { project, location },
         async getModel(sdk: any, modelID) {
           const id = String(modelID).trim()
           return sdk.languageModel(id)
         },
       }
     }),
+    // kilocode_change end
     "sap-ai-core": Effect.fnUntraced(function* () {
       const auth = yield* dep.auth("sap-ai-core")
       // TODO: Using process.env directly because Env.set only updates a shallow copy (not process.env),
@@ -1751,7 +1732,7 @@ const layer = Layer.effect(
           if (provider.env) partial.env = provider.env
           // kilocode_change end
           if (provider.name) partial.name = provider.name
-          if (provider.options) partial.options = provider.options
+          if (provider.options) partial.options = endpointConfig(id, provider.options) // kilocode_change
           mergeProvider(providerID, partial)
         }
         patchKiloProviderPrivacy(providers[ProviderV2.ID.make("kilo")], cfg) // kilocode_change
@@ -1840,11 +1821,14 @@ const layer = Layer.effect(
         const provider = s.providers[model.providerID]
         const options = { ...provider.options }
         vertexOptions(model.providerID, model.api.npm, options) // kilocode_change - hydrate stored credentials
+        resolveEndpointOptions(model, options, envs) // kilocode_change - validate before endpoint construction
 
+        // kilocode_change start - build REP only when no endpoint is supplied
         if (
-          model.providerID === "google-vertex" &&
+          (model.providerID === "google-vertex" || model.providerID === "google-vertex-anthropic") &&
           model.api.npm === "@ai-sdk/google-vertex/anthropic" &&
-          !options.baseURL
+          !options.baseURL &&
+          !nonblank(model.api.url)
         ) {
           const baseURL = googleVertexAnthropicBaseURL(
             typeof options.project === "string" ? options.project : undefined,
@@ -1852,6 +1836,7 @@ const layer = Layer.effect(
           )
           if (baseURL) options.baseURL = baseURL
         }
+        // kilocode_change end
 
         if (model.providerID === "google-vertex" && !model.api.npm.includes("@ai-sdk/openai-compatible")) {
           delete options.fetch
@@ -1864,7 +1849,7 @@ const layer = Layer.effect(
         const baseURL = iife(() => {
           let url =
             typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : model.api.url
-          if (!url) return
+          if (!nonblank(url)) return // kilocode_change - blank endpoints count as unset
 
           const loader = s.varsLoaders[model.providerID]
           if (loader) {
@@ -1984,6 +1969,7 @@ const layer = Layer.effect(
         s.sdk.set(key, loaded)
         return loaded as SDK
       } catch (e) {
+        if (e instanceof EndpointConfigError) throw e // kilocode_change
         throw new InitError({ providerID: model.providerID, cause: e })
       }
     }

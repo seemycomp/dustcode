@@ -1817,23 +1817,6 @@ body.am-project-dragging-active * {
   background: color-mix(in srgb, var(--am-pr-accent) 30%, transparent);
 }
 
-/* Clickable link icon in hover card to open PR on GitHub */
-.am-pr-link {
-  display: inline-flex;
-  align-items: center;
-  margin-right: 3px;
-  cursor: pointer;
-  opacity: 0.5;
-  transition: opacity 100ms ease;
-}
-.am-pr-link:hover {
-  opacity: 1;
-}
-.am-pr-link [data-component="icon"] {
-  width: 11px;
-  height: 11px;
-}
-
 .am-worktree-item-active .am-stat-files {
   color: var(--text-weak);
 }
@@ -2039,12 +2022,6 @@ body.am-project-dragging-active * {
 
 .am-worktree-unpin {
   flex-shrink: 0;
-}
-
-.am-worktree-home .am-color-swatch {
-  display: inline-block;
-  margin-right: 6px;
-  vertical-align: middle;
 }
 
 /* Grouped worktrees — visual grouping with header and left accent */
@@ -3781,14 +3758,9 @@ body.am-wt-dragging-active * {
     max-width: calc(100vw - 32px);
   }
 
-  .am-nv-dialog .prompt-input-hint {
+  .am-nv-dialog .am-nv-prompt-hint {
     flex-wrap: wrap;
     gap: 4px;
-  }
-
-  .am-nv-dialog .prompt-input-hint-selectors {
-    flex-wrap: wrap;
-    min-width: 0;
   }
 
   [data-component="dialog"] .am-nv-dialog-footer {
@@ -4105,7 +4077,7 @@ body.am-wt-dragging-active * {
   height: 100%;
 }
 
-.am-nv-dialog [class~="prompt-input-hint"] {
+.am-nv-dialog .am-nv-prompt-hint {
   flex-shrink: 0;
 }
 

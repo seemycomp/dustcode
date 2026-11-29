@@ -1,4 +1,5 @@
 export const dict = {
+  "agentManager.sidebar.projectsAndSessions": "Proyectos y sesiones",
   "agentManager.transfer.move": "Mover conversación",
   "agentManager.transfer.copy": "Copiar conversación",
   "agentManager.transfer.copyMenu": "Copiar a un worktree",

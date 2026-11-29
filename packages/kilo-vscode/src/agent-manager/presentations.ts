@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { Disposable, Host, PanelContext, SessionProvider } from "./host"
-import { focusPanelPrompt, revealPanel } from "./focus-panel"
+import { focusPanelPrompt, revealPanel, waitForPanel } from "./focus-panel"
 
 export type ManagerPresentation = "sidebar" | "editor"
 
@@ -143,12 +143,11 @@ export class ManagerPresentations implements Disposable {
   async ready(presentation?: ManagerPresentation): Promise<boolean> {
     const ctx = presentation ? this.get(presentation) : this.current()
     if (!ctx) return false
-    const closed = Promise.withResolvers<boolean>()
-    const sub = ctx.onDidDispose(() => closed.resolve(false))
-    return Promise.race([
-      ctx.waitForReady().then(() => this.get(ctx.presentation ?? "editor") === ctx),
-      closed.promise,
-    ]).finally(() => sub.dispose())
+    return waitForPanel(
+      ctx,
+      () => ctx.waitForReady(),
+      () => this.get(ctx.presentation ?? "editor") === ctx,
+    )
   }
 
   focus(ctx: PanelContext): void {

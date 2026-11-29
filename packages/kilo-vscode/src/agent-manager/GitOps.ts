@@ -756,8 +756,8 @@ export class GitOps {
       child.stdout?.on("data", (chunk: Buffer) => out.push(chunk))
       child.stderr?.on("data", (chunk: Buffer) => err.push(chunk))
 
-      child.on("error", (error) => {
-        failure = error.message
+      child.on("error", (error: NodeJS.ErrnoException) => {
+        failure = error.code && !error.message.includes(error.code) ? `${error.code}: ${error.message}` : error.message
       })
       child.on("close", (code) => {
         if (timeout) clearTimeout(timeout)

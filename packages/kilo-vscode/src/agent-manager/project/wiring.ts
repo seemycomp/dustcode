@@ -110,8 +110,14 @@ export function createProjectWiring(opts: {
     contexts,
     pickFolder: (input) => opts.host.pickFolder(input),
     onboarding: opts.host,
-    activate: opts.activate,
-    empty: opts.empty,
+    activate: (ctx) => {
+      opts.post({ type: "workspaceDirectoryChanged", directory: ctx.root })
+      opts.activate(ctx)
+    },
+    empty: () => {
+      opts.post({ type: "workspaceDirectoryChanged", directory: "" })
+      opts.empty()
+    },
     expand: opts.expand,
     ready: opts.ready,
     push: opts.push,

@@ -297,26 +297,77 @@ describe("tool.apply_patch freeform", () => {
     }),
   )
 
-  it.instance("moves file overwriting existing destination", () =>
+  // kilocode_change start - a move must authorize both endpoints before any patch write
+  it.instance(
+    "authorizes a mixed patch with deduplicated move endpoints before writing",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const { ctx } = makeCtx()
+        const original = path.join(test.directory, "old", "name.txt")
+        const destination = path.join(test.directory, "renamed", "dir", "name.txt")
+        const note = path.join(test.directory, "note.txt")
+        yield* makeDir(path.dirname(original))
+        yield* makeDir(path.dirname(destination))
+        yield* writeText(original, "from\n")
+        yield* writeText(destination, "existing\n")
+        yield* writeText(note, "note\n")
+
+        const patchText =
+          "*** Begin Patch\n*** Update File: note.txt\n@@\n-note\n+updated\n*** Update File: ./note.txt\n@@\n-note\n+updated\n*** Update File: old/name.txt\n*** Move to: renamed/dir/name.txt\n@@\n-from\n+new\n*** End Patch"
+        const check = (ask: AskInput) =>
+          Effect.gen(function* () {
+            expect(ask.permission).toBe("edit")
+            expect(ask.patterns).toEqual(["note.txt", "old/name.txt", "renamed/dir/name.txt"])
+            expect(yield* readText(note)).toBe("note\n")
+            expect(yield* readText(original)).toBe("from\n")
+            expect(yield* readText(destination)).toBe("existing\n")
+            expect(ask.metadata.files.at(-1)).toMatchObject({
+              type: "move",
+              relativePath: "renamed/dir/name.txt",
+              movePath: destination,
+              patch: expect.stringContaining("+new"),
+            })
+          })
+        yield* expectFailure(
+          execute({ patchText }, { ...ctx, ask: (ask) => check(ask).pipe(Effect.andThen(Effect.die("Edit denied"))) }),
+          "Edit denied",
+        )
+        expect(yield* readText(note)).toBe("note\n")
+        expect(yield* readText(original)).toBe("from\n")
+        expect(yield* readText(destination)).toBe("existing\n")
+
+        yield* execute({ patchText }, { ...ctx, ask: check })
+
+        yield* expectReadFailure(original)
+        expect(yield* readText(destination)).toBe("new\n")
+        expect(yield* readText(note)).toBe("updated\n")
+      }),
+    { git: true },
+  )
+
+  it.instance("refuses a protected move destination before applying other changes", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
-      const { ctx } = makeCtx()
-      const original = path.join(test.directory, "old", "name.txt")
-      const destination = path.join(test.directory, "renamed", "dir", "name.txt")
-      yield* makeDir(path.dirname(original))
+      const { ctx, calls } = makeCtx()
+      const original = path.join(test.directory, "source.txt")
+      const note = path.join(test.directory, "note.txt")
+      const destination = path.join(test.directory, ".dustcode", "agent-manager.json")
       yield* makeDir(path.dirname(destination))
-      yield* writeText(original, "from\n")
-      yield* writeText(destination, "existing\n")
+      yield* writeText(original, "source\n")
+      yield* writeText(note, "note\n")
+      yield* writeText(destination, "{}\n")
 
       const patchText =
-        "*** Begin Patch\n*** Update File: old/name.txt\n*** Move to: renamed/dir/name.txt\n@@\n-from\n+new\n*** End Patch"
-
-      yield* execute({ patchText }, ctx)
-
-      yield* expectReadFailure(original)
-      expect(yield* readText(destination)).toBe("new\n")
+        "*** Begin Patch\n*** Update File: note.txt\n@@\n-note\n+updated\n*** Update File: source.txt\n*** Move to: .dustcode/agent-manager.json\n@@\n-source\n+updated\n*** End Patch"
+      yield* expectFailure(execute({ patchText }, ctx), "Do not edit Agent Manager state directly")
+      expect(calls).toEqual([])
+      expect(yield* readText(original)).toBe("source\n")
+      expect(yield* readText(note)).toBe("note\n")
+      expect(yield* readText(destination)).toBe("{}\n")
     }),
   )
+  // kilocode_change end
 
   it.instance("adds file overwriting existing file", () =>
     Effect.gen(function* () {

@@ -101,14 +101,18 @@ export class ProjectRouteService {
    * project. Use {@link trySessionDirectoryFor} when a precise ref is required.
    */
   trySessionDirectory(sessionId: string): string | undefined {
+    const projectId = this.trySessionProject(sessionId)
+    return projectId ? this.trySessionDirectoryFor({ projectId, sessionId }) : undefined
+  }
+
+  trySessionProject(sessionId: string, matches?: (directory: string) => boolean): string | undefined {
     const projects = this.raw.get(sessionId)
-    if (!projects?.size) return undefined
-    if (projects.size > 1) return undefined
-    const projectId = [...projects][0]!
-    const route = this.sessions.get(key(projectId, sessionId))
-    if (!route) return undefined
-    if (!this.projects.has(projectId)) return undefined
-    return route.directory
+    if (!projects || (!matches && projects.size !== 1)) return undefined
+    const owners = [...projects].filter((projectId) => {
+      const dir = this.trySessionDirectoryFor({ projectId, sessionId })
+      return dir && (!matches || matches(dir))
+    })
+    return owners.length === 1 ? owners.at(0) : undefined
   }
 
   /** Whether a raw session id is known but maps to more than one project. */

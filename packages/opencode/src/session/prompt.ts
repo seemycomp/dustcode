@@ -1639,8 +1639,15 @@ export const layer = Layer.effect(
 
         step++
 
-        const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
         const task = tasks.pop()
+        // kilocode_change start - Stop during lookup precedes compaction.process's interrupt handler
+        const lookup = getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
+        const model = yield* (task?.type === "compaction"
+          ? lookup.pipe(
+              Effect.onInterrupt(() => sessions.removePart({ sessionID, messageID: task.messageID, partID: task.id })),
+            )
+          : lookup)
+        // kilocode_change end
 
         if (task?.type === "subtask") {
           yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs })
