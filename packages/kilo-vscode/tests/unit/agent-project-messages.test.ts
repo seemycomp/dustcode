@@ -10,8 +10,10 @@ import { ProjectContexts } from "../../src/agent-manager/project/contexts"
 import { canonicalizePath, projectIdFor } from "../../src/agent-manager/project/paths"
 import type { AgentManagerInMessage } from "../../src/agent-manager/types"
 import { deadline } from "../fixtures/deadline"
+import { binary } from "../fixtures/git"
 
 const WORKSPACE = canonicalizePath("/repo/main")
+const probe = process.platform === "win32" ? 12_000 : 4_000
 const directories: string[] = []
 const operations: Promise<void>[] = []
 const resources: GitOps[] = []
@@ -70,9 +72,9 @@ function directory() {
 }
 
 function gitRepo(dir = directory()): string {
-  execFileSync("git", ["-c", "init.templateDir=", "init", "-q", dir])
+  execFileSync(binary, ["-c", "init.templateDir=", "init", "-q", dir])
   execFileSync(
-    "git",
+    binary,
     [
       "-c",
       "user.name=Test",
@@ -91,7 +93,7 @@ function gitRepo(dir = directory()): string {
 }
 
 function setup(opts: { workspace?: string | null; git?: GitOps; trusted?: boolean } = {}) {
-  const git = opts.git ?? new GitOps({ log: () => {} })
+  const git = opts.git ?? new GitOps({ log: () => {}, binary })
   resources.push(git)
   let stored: unknown
   let pickResult: string | undefined
@@ -192,7 +194,8 @@ describe("handleProjectMessage", () => {
       expect(calls.error).toEqual([])
       expect(calls.clone).toEqual([])
       expect(calls.selected).toEqual([id])
-    }),
+    }, probe),
+    probe + 1_000,
   )
   it(
     "ignores non-project messages",
@@ -244,7 +247,8 @@ describe("handleProjectMessage", () => {
       expect(calls.selected).toEqual([id])
       expect(project?.expanded).toBe(true)
       expect(calls.error).toEqual([])
-    }),
+    }, probe),
+    probe + 1_000,
   )
 
   it(

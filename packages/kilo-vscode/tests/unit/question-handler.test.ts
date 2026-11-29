@@ -39,6 +39,7 @@ function ctx(
   const replies: unknown[] = []
   const rejects: unknown[] = []
   const questionDirs = new Map<string, string>()
+  const sessions = new Map<string, string>()
   const dirs = opts.dirs ?? new Map<string, string>()
   let revision = 0
   let changed = false
@@ -87,10 +88,15 @@ function ctx(
     extraDirectories: () => opts.extra ?? [],
     postMessage: (msg) => messages.push(msg),
     getWorkspaceDirectory: (sessionID) => dirs.get(sessionID ?? "") ?? "/workspace",
-    recordQuestionDirectory: (id, dir) => questionDirs.set(id, dir),
+    recordQuestionDirectory: (id, dir, sid) => {
+      questionDirs.set(id, dir)
+      sessions.set(id, sid)
+    },
     getQuestionDirectory: (id) => questionDirs.get(id),
+    getQuestionSession: (id) => sessions.get(id),
     clearQuestionDirectory: (id) => {
       questionDirs.delete(id)
+      sessions.delete(id)
       revision += 1
     },
     getQuestionRevision: () => revision,
@@ -99,6 +105,7 @@ function ctx(
       for (const [id, dir] of questionDirs) {
         if (active.has(id) || !scanned.has(dir)) continue
         questionDirs.delete(id)
+        sessions.delete(id)
       }
       if (questionDirs.size !== size) revision += 1
     },
@@ -107,12 +114,28 @@ function ctx(
 }
 
 describe("question handlers", () => {
+  it.each([undefined, "other"])("refuses a caller without a matching recorded question session (%j)", async (sid) => {
+    const { fake, questionDirs, messages, replies, rejects, queries } = ctx()
+    if (sid) fake.recordQuestionDirectory("q1", "/workspace", sid)
+    else questionDirs.set("q1", "/workspace")
+
+    expect(await handleQuestionReply(fake, "q1", [["Continue"]], "ses-root")).toBe(false)
+    expect(await handleQuestionReject(fake, "q1", "ses-root")).toBe(false)
+
+    expect(replies).toEqual([])
+    expect(rejects).toEqual([])
+    expect(queries).toEqual([])
+    const refusal = { type: "questionError", requestID: "q1", reason: expect.any(String) }
+    expect(messages).toEqual([refusal, refusal])
+    expect(questionDirs.get("q1")).toBe("/workspace")
+  })
+
   it("routes replies through the recorded request directory", async () => {
     const { fake, replies, questionDirs } = ctx({
       tracked: ["ses-worktree"],
       dirs: new Map([["ses-worktree", "/workspace/.kilo/worktrees/current"]]),
     })
-    questionDirs.set("req-1", "/workspace/.kilo/worktrees/origin")
+    fake.recordQuestionDirectory("req-1", "/workspace/.kilo/worktrees/origin", "ses-worktree")
 
     const ok = await handleQuestionReply(fake, "req-1", [["Continue"]], "ses-worktree")
 
@@ -132,31 +155,26 @@ describe("question handlers", () => {
       tracked: ["ses-worktree"],
       dirs: new Map([["ses-worktree", "/workspace/.kilo/worktrees/current"]]),
     })
-    questionDirs.set("req-2", "/workspace/.kilo/worktrees/origin")
+    fake.recordQuestionDirectory("req-2", "/workspace/.kilo/worktrees/origin", "ses-worktree")
 
-    const ok = await handleQuestionReject(fake, "req-2", "ses-worktree")
+    const ok = await handleQuestionReject(fake, "req-2")
 
     expect(ok).toBe(true)
     expect(rejects).toEqual([{ requestID: "req-2", directory: "/workspace/.kilo/worktrees/origin" }])
     expect(questionDirs.has("req-2")).toBe(false)
   })
 
-  it("falls back to the question session directory when no request route is known", async () => {
-    const { fake, replies } = ctx({
+  it("keeps a question without a known origin retryable without replying", async () => {
+    const { fake, messages, replies } = ctx({
       tracked: ["ses-worktree"],
       dirs: new Map([["ses-worktree", "/workspace/.kilo/worktrees/current"]]),
     })
 
     const ok = await handleQuestionReply(fake, "req-3", [["Continue"]], "ses-worktree")
 
-    expect(ok).toBe(true)
-    expect(replies).toEqual([
-      {
-        requestID: "req-3",
-        answers: [["Continue"]],
-        directory: "/workspace/.kilo/worktrees/current",
-      },
-    ])
+    expect(ok).toBe(false)
+    expect(replies).toEqual([])
+    expect(messages).toEqual([{ type: "questionError", requestID: "req-3", reason: expect.any(String) }])
   })
 
   it("removes a stale question when the backend reports it missing", async () => {
@@ -164,7 +182,7 @@ describe("question handlers", () => {
       cause: { status: 404, body: { name: "NotFoundError" } },
     })
     const { fake, messages, questionDirs } = ctx({ errors: { reply: error } })
-    questionDirs.set("req-stale", "/workspace/.kilo/worktrees/origin")
+    fake.recordQuestionDirectory("req-stale", "/workspace/.kilo/worktrees/origin", "ses-root")
 
     const ok = await handleQuestionReply(fake, "req-stale", [["Continue"]], "ses-root")
 
@@ -184,7 +202,7 @@ describe("question handlers", () => {
       pending: { [dir]: [pending("req-misrouted", "ses-root")] },
       errors: { reply: [error] },
     })
-    questionDirs.set("req-misrouted", "/workspace/.kilo/worktrees/stale")
+    fake.recordQuestionDirectory("req-misrouted", "/workspace/.kilo/worktrees/stale", "ses-root")
 
     const ok = await handleQuestionReply(fake, "req-misrouted", [["Continue"]], "ses-root")
 
@@ -222,7 +240,7 @@ describe("question handlers", () => {
       pending: { [dir]: [pending("req-misrouted", "ses-root")] },
       errors: { list: { [failing]: new Error("temporary failure") }, reply: [error] },
     })
-    questionDirs.set("req-misrouted", "/workspace/.kilo/worktrees/stale")
+    fake.recordQuestionDirectory("req-misrouted", "/workspace/.kilo/worktrees/stale", "ses-root")
     const spy = spyOn(console, "error").mockImplementation(() => {})
 
     const ok = await handleQuestionReply(fake, "req-misrouted", [["Continue"]], "ses-root")
@@ -248,7 +266,7 @@ describe("question handlers", () => {
       pending: { [dir]: [pending("req-misrouted", "ses-root")] },
       errors: { reject: [error] },
     })
-    questionDirs.set("req-misrouted", "/workspace/.kilo/worktrees/stale")
+    fake.recordQuestionDirectory("req-misrouted", "/workspace/.kilo/worktrees/stale", "ses-root")
 
     const ok = await handleQuestionReject(fake, "req-misrouted", "ses-root")
 
@@ -265,11 +283,12 @@ describe("question handlers", () => {
     expect(questionDirs.has("req-misrouted")).toBe(false)
   })
 
-  it("removes a fallback question when recovery confirms it is stale", async () => {
+  it("removes a recorded question when scoped recovery confirms it is stale", async () => {
     const error = new Error("Question request not found", {
       cause: { body: { _tag: "NotFound" } },
     })
-    const { fake, messages } = ctx({ errors: { reject: error } })
+    const { fake, messages, questionDirs } = ctx({ errors: { reject: error } })
+    fake.recordQuestionDirectory("req-stale", "/workspace", "ses-root")
 
     const ok = await handleQuestionReject(fake, "req-stale", "ses-root")
 
@@ -278,15 +297,16 @@ describe("question handlers", () => {
     expect(messages).not.toContainEqual({ type: "questionError", requestID: "req-stale" })
   })
 
-  it("keeps fallback questions retryable when recovery is incomplete", async () => {
+  it("keeps recorded questions retryable when scoped recovery is incomplete", async () => {
     const error = new Error("Question request not found", {
       cause: { body: { _tag: "NotFound" } },
     })
     const dir = "/workspace/.kilo/worktrees/failing"
-    const { fake, messages } = ctx({
+    const { fake, messages, questionDirs } = ctx({
       extra: [dir],
       errors: { list: { [dir]: new Error("temporary failure") }, reply: error },
     })
+    fake.recordQuestionDirectory("req-unknown", "/workspace", "ses-root")
     const spy = spyOn(console, "error").mockImplementation(() => {})
 
     const ok = await handleQuestionReply(fake, "req-unknown", [["Continue"]], "ses-root")
@@ -306,7 +326,7 @@ describe("question handlers", () => {
       errors: { reject: error },
     })
     const spy = spyOn(console, "error").mockImplementation(() => {})
-    questionDirs.set("req-error", dir)
+    fake.recordQuestionDirectory("req-error", dir, "ses-root")
 
     const ok = await handleQuestionReject(fake, "req-error", "ses-root")
     spy.mockRestore()
@@ -379,21 +399,26 @@ describe("question recovery", () => {
     expect(messages).toEqual([])
   })
 
-  it("prunes scanned routes while preserving routes from failed directories", async () => {
+  it("prunes by each directory's full list, not this panel's eligible questions", async () => {
     const dir = "/workspace/.kilo/worktrees/failing"
     const error = new Error("temporary failure")
-    const { fake, questionDirs } = ctx({
+    const { fake, questionDirs, messages } = ctx({
       tracked: ["ses-worktree"],
       dirs: new Map([["ses-worktree", dir]]),
+      extra: ["/other"],
+      pending: { "/workspace": [pending("hidden", "ses-worktree")], "/other": [pending("workspace-stale", "s2")] },
       errors: { list: { [dir]: error } },
     })
     const spy = spyOn(console, "error").mockImplementation(() => {})
-    questionDirs.set("workspace-stale", "/workspace")
-    questionDirs.set("worktree-pending", dir)
+    fake.recordQuestionDirectory("workspace-stale", "/workspace", "ses-root")
+    fake.recordQuestionDirectory("hidden", "/workspace", "ses-worktree")
+    fake.recordQuestionDirectory("worktree-pending", dir, "ses-worktree")
 
-    await fetchAndSendPendingQuestions(fake)
+    await fetchAndSendPendingQuestions({ ...fake, allowsRequest: (_sid, directory) => directory !== "/workspace" })
     spy.mockRestore()
 
+    expect(messages).toEqual([])
+    expect(questionDirs.get("hidden")).toBe("/workspace")
     expect(questionDirs.has("workspace-stale")).toBe(false)
     expect(questionDirs.get("worktree-pending")).toBe(dir)
   })

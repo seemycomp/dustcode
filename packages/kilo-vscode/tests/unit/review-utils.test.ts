@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test"
+import { join, resolve } from "node:path"
 import * as vscode from "vscode"
 import { openFileInEditor, openRelativeFile } from "../../src/review-utils"
 
@@ -30,9 +31,10 @@ describe("openFileInEditor", () => {
 
 describe("openRelativeFile", () => {
   it("resolves diff paths from the selected repository", () => {
-    openRelativeFile("/repo/app_alpha", "README.md")
+    const root = resolve("/repo/app_alpha")
+    openRelativeFile(root, "README.md")
 
-    expect((execute.mock.calls[0]?.[1] as vscode.Uri).fsPath).toBe("/repo/app_alpha/README.md")
+    expect((execute.mock.calls[0]?.[1] as vscode.Uri).fsPath).toBe(join(root, "README.md"))
   })
 
   it("rejects paths outside the selected repository", () => {

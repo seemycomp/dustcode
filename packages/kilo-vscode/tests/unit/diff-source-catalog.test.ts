@@ -8,11 +8,14 @@ import { sessionDescriptor } from "../../src/diff/sources/session"
 import { WORKSPACE_DESCRIPTOR, createWorktreeDiffSource } from "../../src/diff/sources/worktree"
 import { GitOps } from "../../src/agent-manager/GitOps"
 import { createTwoFilesPatch } from "diff"
+import { binary } from "../fixtures/git"
+import { deadline } from "../fixtures/deadline"
 
 // Minimal stand-in for the connection service — the catalog only holds a
 // reference and passes it to the source factories, so we never exercise any
 // of its methods in these tests.
 const connection = {} as unknown as KiloConnectionService
+const timeout = process.platform === "win32" ? 90_000 : 5_000
 
 function makeCatalog(): DiffSourceCatalog {
   return new DiffSourceCatalog(connection)
@@ -222,7 +225,7 @@ describe("DiffSourceCatalog.dispose", () => {
 describe("Git source revisions", () => {
   it.each(["staged", "unstaged"])("invalidates equal-count %s text edits with coherent lazy detail", async (id) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "diff-source-test-"))
-    const git = new GitOps({ log: () => undefined })
+    const git = new GitOps({ log: () => undefined, binary })
     const cat = makeCatalog()
     const source = cat.build(id, { workspaceRoot: dir, dir, git, log: () => undefined })
     const file = path.join(dir, "file.txt")
@@ -231,7 +234,7 @@ describe("Git source revisions", () => {
       expect(result.code).toBe(0)
     }
     const calls = spyOn(git, "execGit")
-    try {
+    const check = async () => {
       await run("init")
       await fs.writeFile(file, "base\n")
       await run("add", "file.txt")
@@ -294,6 +297,9 @@ describe("Git source revisions", () => {
           after: "other\n",
         })
       }
+    }
+    try {
+      await deadline(check, () => git.dispose(), timeout - 1000)
     } finally {
       calls.mockRestore()
       source.dispose?.()
@@ -301,5 +307,5 @@ describe("Git source revisions", () => {
       git.dispose()
       await fs.rm(dir, { recursive: true, force: true })
     }
-  })
+  }, timeout)
 })

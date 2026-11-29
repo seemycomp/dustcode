@@ -76,7 +76,8 @@ function check(code: string) {
       const [favorites, setFavorites] = createSignal([{ providerID: "kilo", modelID: "alpha" }])
       const [usage, setUsage] = createSignal({ "kilo/bravo": { count: 7, lastUsed: 10 } })
       const [recent, setRecent] = createSignal([])
-      provider = { models, connected, findModel: (selection) => models().find((item) => item.providerID === selection?.providerID && item.id === selection?.modelID), kiloUnavailable: () => false, failures: () => [] }
+      const [status, setStatus] = createSignal("loaded")
+      provider = { status, models, connected, findModel: (selection) => models().find((item) => item.providerID === selection?.providerID && item.id === selection?.modelID), kiloUnavailable: () => false, failures: () => [] }
       session = {
         toggleFavorite: (providerID, modelID) => setFavorites((items) => items.some((item) => item.providerID === providerID && item.modelID === modelID)
           ? items.filter((item) => item.providerID !== providerID || item.modelID !== modelID)
@@ -88,7 +89,7 @@ function check(code: string) {
       const props = { get value() { return value() }, get models() { return override() }, allowClear: true, ...opts,
         onSelect: (providerID, modelID) => setValue({ providerID, modelID }) }
       const state = createRoot((dispose) => ({ ...selector(props), dispose }))
-      return { ...state, stats, value, setValue, setConnected, setOverride, setFavorites, setUsage, setRecent,
+      return { ...state, stats, value, setValue, setConnected, setOverride, setFavorites, setUsage, setRecent, setStatus,
         refresh: (items) => setModels(catalog(items)) }
     }
     const flush = async () => { await Promise.resolve(); await Promise.resolve() }
@@ -110,6 +111,17 @@ function check(code: string) {
 }
 
 describe("ModelSelector closed popup work", () => {
+  it("shows a failed project load without clearing a selected model", () => {
+    check(`
+      const state = scene()
+      state.refresh([])
+      state.setStatus("unavailable")
+      assert.equal(state.triggerLabel(), "dialog.model.loadFailed")
+      assert.equal(state.value().modelID, "alpha")
+      state.dispose()
+    `)
+  })
+
   for (const allowClear of [true, false]) {
     it(`restores a visible favorite after clearing search (allowClear=${allowClear})`, () => {
       check(`

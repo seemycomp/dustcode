@@ -1,11 +1,10 @@
-import { describe, expect, it } from "bun:test"
+import { beforeAll, describe, expect, it } from "bun:test"
 import path from "node:path"
 import { build } from "esbuild"
 import { solidPlugin } from "esbuild-plugin-solid"
 
 const WEBVIEW = path.resolve(import.meta.dir, "../../webview-ui")
 const PASS = "DIFF_PREVIEW_REQUEST_PASS"
-const FAIL = "DIFF_PREVIEW_REQUEST_FAIL:"
 
 const SCRIPT = `
   const { createEffect, createRoot, createSignal, on } = await import("solid-js")
@@ -26,8 +25,7 @@ const SCRIPT = `
   }
 
   const fail = (reason) => {
-    console.log("${FAIL}" + reason)
-    process.exit(2)
+    throw new Error(reason)
   }
 
   const requested = []
@@ -175,113 +173,108 @@ const SCRIPT = `
    setPending(new Set())
    if (retried.length !== 4 || results().at(0).failed || results().at(0).summarized) fail("successful retry did not settle")
   release()
-  console.log("${PASS}")
+  return "${PASS}"
 `
 
 describe("diff preview detail requests", () => {
-  it("requests detail when summarized diffs are present on first render", () => {
-    const result = Bun.spawnSync(["bun", "--conditions=browser", "-e", SCRIPT], {
-      cwd: WEBVIEW,
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const output = result.stdout.toString() + result.stderr.toString()
-    const logic = output.indexOf(FAIL)
-
-    if (logic !== -1) {
-      expect.unreachable(
-        output
-          .slice(logic + FAIL.length)
-          .split("\n")[0]
-          ?.trim(),
-      )
-    }
-    expect(result.exitCode, output).toBe(0)
-    expect(output).toContain(PASS)
-  })
-
-  it("discards cancelled standalone details and recovers real failures through the message handler", async () => {
-    const child = await renderSurface(`
+  let source: Uint8Array
+  beforeAll(async () => {
+    source = await bundle(`
           import assert from "node:assert/strict"
           import { createRoot } from "solid-js"
           import { SourceController } from "../src/diff/SourceController"
           import { DiffViewerApp } from "./diff-viewer/DiffViewerApp"
           import { state } from "probe:surface"
+          export async function initial() { ${SCRIPT} }
+          async function run() {
           globalThis.window = new EventTarget()
           const dispose = createRoot((dispose) => { DiffViewerApp({}); return dispose })
-          const summary = { file: "a.ts", before: "", after: "", additions: 1, deletions: 0, summarized: true }
-          const entered = Promise.withResolvers()
-          const wait = Promise.withResolvers()
-          const current = () => state.view.diffs.at(0)
-          const controller = new SourceController((id) => ({
-            descriptor: { id, type: "workspace", group: "Git", capabilities: { comments: true, revert: true } },
-            fetch: async () => ({ diffs: [{ ...summary }] }),
-            fetchFile: async () => { entered.resolve(); await wait.promise; return null },
-          }), () => [], state.receive)
-          controller.setContext({ workspaceRoot: "/repo" })
-          void (async () => {
+          if (process.argv.at(-1) === "standalone") {
+            const summary = { file: "a.ts", before: "", after: "", additions: 1, deletions: 0, summarized: true }
+            const entered = Promise.withResolvers()
+            const stale = Promise.withResolvers()
+            const failure = Promise.withResolvers()
+            const current = () => state.view.diffs.at(0)
+            const replies = [stale.promise, failure.promise, Promise.resolve({ ...summary, after: "loaded", summarized: false })]
+            const requests = []
+            const controller = new SourceController((id) => ({
+              descriptor: { id, type: "workspace", group: "Git", capabilities: { comments: true, revert: true } },
+              fetch: async () => ({ diffs: [{ ...summary }] }),
+              fetchFile: async () => { entered.resolve(); return replies.shift() },
+            }), () => [], state.receive)
+            controller.setContext({ workspaceRoot: "/repo" })
+            state.post = (message) => {
+              if (message.type !== "diffViewer.requestFile") return
+              assert.equal(message.file, summary.file)
+              requests.push(controller.requestFile(message.file))
+            }
             await controller.activate("workspace", { poll: false })
             state.view.onRequestDiff(summary.file)
-            const pending = controller.requestFile(summary.file)
-            await entered.promise
+            assert.equal(requests.length, 1)
+            const pending = requests[0]
+            await Promise.race([entered.promise, pending.then(() => assert.fail("first request skipped fetchFile"))])
             state.receive({ type: "diffViewer.loading", loading: true })
             assert.equal(state.view.loadingFiles.has(summary.file), true)
             await controller.activate("workspace", { poll: false })
             assert.equal(state.view.loadingFiles.size, 0)
             state.view.onRequestDiff(summary.file)
-            wait.resolve()
+            assert.equal(requests.length, 2)
+            stale.resolve(null)
             await pending
             assert.equal(current().failed, undefined)
             assert.equal(state.view.loadingFiles.has(summary.file), true)
-            await controller.requestFile(summary.file)
+            failure.resolve(null)
+            await requests[1]
             assert.equal(current().failed, true)
             assert.equal(state.view.loadingFiles.size, 0)
             state.receive({ type: "diffViewer.diffs", diffs: [{ ...summary }] })
             assert.equal(current().failed, true)
             state.view.onRequestDiff(summary.file)
-            state.receive({
-              type: "diffViewer.diffFile", file: summary.file,
-              diff: { ...summary, after: "loaded", summarized: false },
-            })
+            assert.equal(requests.length, 3)
+            await requests[2]
             assert.equal(current().failed, undefined)
             assert.equal(current().after, "loaded")
             assert.equal(state.view.loadingFiles.size, 0)
             controller.dispose()
-            dispose()
-          })().catch((err) => { console.error(err); process.exitCode = 1 })
+          } else {
+            assert.equal(process.argv.at(-1), "snapshot")
+            const target = (head) => ({
+              projectId: "p",
+              worktreeId: "diff",
+              prNumber: 7,
+              prUrl: "https://github.com/o/r/pull/7",
+              baseRefOid: "base",
+              headRefOid: head,
+            })
+            state.receive({ type: "diffViewer.prComments", comments: [], target: target("a"), threads: [] })
+            assert.equal(state.requests.length, 1, "initial target loads the snapshot")
+            assert.equal(state.requests[0].headRefOid, "a")
+            state.receive({ type: "diffViewer.prComments", comments: [], target: target("b"), threads: [] })
+            assert.equal(state.requests.length, 2, "ref-only refresh reloads the snapshot")
+            assert.equal(state.requests[1].headRefOid, "b")
+          }
+          dispose()
+          console.log("${PASS}")
+          }
+          if (import.meta.main) await run()
         `)
-    expectPass(child)
+  }, 60_000)
+
+  it("requests detail when summarized diffs are present on first render", async () => {
+    const fixture = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)
+    expect(await fixture.initial()).toBe(PASS)
   })
 
-  it("reloads the PR snapshot on a ref-only refresh", async () => {
-    const child = await renderSurface(`
-          import assert from "node:assert/strict"
-          import { createRoot } from "solid-js"
-          import { DiffViewerApp } from "./diff-viewer/DiffViewerApp"
-          import { state } from "probe:surface"
-          globalThis.window = new EventTarget()
-          const dispose = createRoot((dispose) => { DiffViewerApp({}); return dispose })
-          const target = (head) => ({
-            projectId: "p",
-            worktreeId: "diff",
-            prNumber: 7,
-            prUrl: "https://github.com/o/r/pull/7",
-            baseRefOid: "base",
-            headRefOid: head,
-          })
-          state.receive({ type: "diffViewer.prComments", comments: [], target: target("a"), threads: [] })
-          assert.equal(state.requests.length, 1, "initial target loads the snapshot")
-          assert.equal(state.requests[0].headRefOid, "a")
-          state.receive({ type: "diffViewer.prComments", comments: [], target: target("b"), threads: [] })
-          assert.equal(state.requests.length, 2, "ref-only refresh reloads the snapshot")
-          assert.equal(state.requests[1].headRefOid, "b")
-          dispose()
-        `)
-    expectPass(child)
+  it("discards cancelled standalone details and recovers real failures through the message handler", () => {
+    verify(source, "standalone")
+  })
+
+  it("reloads the PR snapshot on a ref-only refresh", () => {
+    verify(source, "snapshot")
   })
 })
 
-async function renderSurface(script: string) {
+async function bundle(script: string) {
   const solid = path.dirname(Bun.resolveSync("solid-js/package.json", WEBVIEW))
   const result = await build({
     stdin: {
@@ -292,7 +285,7 @@ async function renderSurface(script: string) {
     },
     bundle: true,
     platform: "node",
-    format: "cjs",
+    format: "esm",
     write: false,
     logLevel: "silent",
     plugins: [
@@ -304,26 +297,31 @@ async function renderSurface(script: string) {
           ctx.onResolve({ filter: /.*/ }, (args) => {
             if (
               args.path !== "probe:surface" &&
-              (!args.importer.endsWith("/DiffViewerApp.tsx") || ["solid-js", "./diff-state"].includes(args.path))
+              (path.basename(args.importer) !== "DiffViewerApp.tsx" || args.path === "./diff-state")
             )
               return
             return { path: "surface", namespace: "probe" }
           })
           ctx.onLoad({ filter: /.*/, namespace: "probe" }, () => ({
             contents: `
-              export const state = { posted: [], requests: [] }
-              export const useVSCode = () => ({ onMessage(receive) { state.receive = receive; return () => {} } })
-              export const getVSCodeAPI = () => ({ postMessage: (message) => state.posted.push(message) })
+              const listeners = new Set()
+              export const state = { requests: [], receive(message) { for (const fn of listeners) fn(message) } }
+              export const useVSCode = () => ({ onMessage(fn) { listeners.add(fn); return () => listeners.delete(fn) } })
+              export const getVSCodeAPI = () => ({ postMessage: (message) => state.post?.(message) })
               export const useLanguage = () => ({ t: (key) => key })
               export const useServer = () => ({})
+              export const useDialog = () => ({})
+              export const createReviewActions = () => ({ busy: () => false, revision: () => "", error: () => undefined })
               export const FullScreenDiffView = (props) => { state.view = props; return "" }
               export const Toast = { Region: () => "" }
+              export const showToast = () => {}
               export const reviewRequest = (request) => { state.requests.push(request) }
               export const createPRDiffs = () => []
               export const createDiffCommentForms = () => ({ mount: () => () => {} })
               export const notice = (t, kind) => (kind ? t(kind) : "")
               ${[
                 "DialogProvider",
+                "Dialog",
                 "CodeComponentProvider",
                 "DiffComponentProvider",
                 "FileComponentProvider",
@@ -357,13 +355,16 @@ async function renderSurface(script: string) {
       solidPlugin({ solid: { generate: "ssr" } }),
     ],
   })
-  return Bun.spawnSync(["bun", "-e", result.outputFiles.at(0)!.text], {
+  return result.outputFiles.at(0)!.contents
+}
+
+function verify(source: Uint8Array, probe: "standalone" | "snapshot") {
+  const child = Bun.spawnSync([process.execPath, "-", probe], {
     cwd: WEBVIEW,
+    stdin: source,
     stdout: "pipe",
     stderr: "pipe",
   })
-}
-
-function expectPass(child: ReturnType<typeof Bun.spawnSync>) {
   expect(child.exitCode, child.stdout.toString() + child.stderr.toString()).toBe(0)
+  expect(child.stdout.toString()).toContain(PASS)
 }

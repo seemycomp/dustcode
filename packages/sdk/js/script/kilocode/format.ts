@@ -25,7 +25,7 @@ export async function format(root: string) {
           err instanceof Error &&
           "code" in err &&
           (["EBUSY", "EACCES", "EPERM"].includes(String(err.code)) ||
-            (err.code === "UNKNOWN" && "syscall" in err && err.syscall === "open"))
+            ((err.code === "UNKNOWN" || err.code === "EUNKNOWN") && "syscall" in err && err.syscall === "open"))
         if (!retry || attempt >= attempts) throw err
         await Bun.sleep(50 * attempt)
       }

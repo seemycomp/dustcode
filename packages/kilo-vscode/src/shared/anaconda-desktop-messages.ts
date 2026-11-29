@@ -3,10 +3,11 @@ import type { AnacondaDesktopStatus } from "@kilocode/sdk/v2/client"
 export type AnacondaDesktopAction = "status" | "open" | "sync"
 
 export type AnacondaDesktopWebviewMessage =
-  | { type: "anacondaDesktopStatus"; requestId: string }
-  | { type: "anacondaDesktopOpen"; requestId: string }
+  | { type: "anacondaDesktopStatus"; requestId: string; scope: string }
+  | { type: "anacondaDesktopOpen"; requestId: string; scope: string }
   | {
       type: "anacondaDesktopSync"
+      scope: string
       requestId: string
       acknowledgeToolLimitations: boolean
     }

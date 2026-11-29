@@ -318,25 +318,33 @@ describe("browser proxy", { concurrency: false, timeout: 15_000 }, () => {
     expect(server.bytes()).toHaveLength(0)
   })
 
-  test("tries the next validated numeric address when an earlier dial stalls", async () => {
+  test("tries the next validated numeric address when an earlier dial stalls", async (t) => {
     const server = await target()
     const stalled = new Socket()
+    const started = Promise.withResolvers<void>()
+    const timeout = 100
+    t.mock.timers.enable({ apis: ["setTimeout"] })
     const calls: Array<{ host: string; port: number; family: number }> = []
     const value = await proxy("public", {
-      timeout: 100,
+      timeout,
       lookup: async () => [
         { address: "2606:4700:4700::1111", family: 6 },
         { address: "8.8.8.8", family: 4 },
       ],
       connect: (options) => {
         calls.push(options)
-        return calls.length === 1 ? stalled : connect(server.port, "127.0.0.1")
+        if (calls.length !== 1) return connect(server.port, "127.0.0.1")
+        started.resolve()
+        return stalled
       },
     })
     const socket = await tunnel(value)
     const input = hello()
     const response = receive(socket, (data) => data.length >= input.length)
     socket.write(input)
+    await started.promise
+    // Expire the first candidate, not the enclosing setup deadline.
+    t.mock.timers.tick(timeout / 2)
     expect(await response).toEqual(input)
     expect(calls).toEqual([
       { host: "2606:4700:4700::1111", port: 443, family: 6 },
@@ -629,27 +637,30 @@ describe("browser proxy", { concurrency: false, timeout: 15_000 }, () => {
   })
 
   for (const mode of ["end", "disconnect", "disposal", "error"]) {
-    test(`${mode} closes a local HTTP stream after it outlives the setup deadline`, async () => {
+    test(`${mode} closes a local HTTP stream after it outlives the setup deadline`, async (t) => {
       const timeout = 50
+      t.mock.timers.enable({ apis: ["setTimeout"] })
       const pending = Promise.withResolvers<ServerResponse>()
       const server = http((_req, res) => {
         res.writeHead(200, { "content-type": "text/event-stream" })
-        res.flushHeaders()
-        const timer = setTimeout(() => res.write("data: alive\n\n"), timeout * 3)
-        res.once("close", () => clearTimeout(timer))
+        res.write(": ready\n\n")
         pending.resolve(res)
       })
       const port = await listen(server)
       const url = `http://127.0.0.1:${port}/events`
       const value = await proxy(new URL(url), { timeout })
       const socket = await client(value)
-      const response = receive(socket, (input) => input.includes("data: alive\n\n"))
+      const headers = receive(socket, (input) => input.includes(": ready\n\n"))
       socket.write(
         `GET ${url} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nProxy-Authorization: ${auth(value)}\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n`,
       )
+      expect((await headers).toString()).toMatch(/^HTTP\/1\.1 200/)
       const upstream = await pending.promise
       const end = once(upstream, "close")
-      expect((await response).toString()).toMatch(/^HTTP\/1\.1 200/)
+      const response = receive(socket, (input) => input.includes("data: alive\n\n"))
+      t.mock.timers.tick(timeout * 3)
+      upstream.write("data: alive\n\n")
+      await response
       expect(upstream.destroyed).toBe(false)
       const done = closed(socket)
       if (mode === "end") upstream.end()

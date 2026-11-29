@@ -6,6 +6,9 @@ const { KiloProvider } = await import("../../src/KiloProvider")
 type State = "connecting" | "connected" | "disconnected" | "error"
 
 type Internals = {
+  setProjectDirectory: (directory: string | null) => void
+  providersRefresh: Promise<void> | null
+  handleProviderAction: (message: Record<string, unknown>) => Promise<void>
   webview: { postMessage: (message: unknown) => Promise<unknown> } | null
   providersRetry: boolean
   cachedConfigMessage: unknown
@@ -13,7 +16,8 @@ type Internals = {
   retryInitialization: () => Promise<void>
   refreshConfig: (type: "configLoaded" | "configUpdated", dir?: string) => Promise<void>
   initializeConnection: () => Promise<void>
-  fetchAndSendProviders: () => Promise<void>
+  fetchAndSendProviders: (reuse?: boolean) => Promise<void>
+  authCtx: { invalidateProviders: () => void }
   fetchAndSendIndexingStatus: (directory?: string, projectId?: string) => void
   flushPendingKiloModel: () => void
   checkConfigWarnings: (reason: string) => Promise<void>
@@ -88,7 +92,240 @@ function stub(internal: Internals) {
   internal.startStatsPolling = () => {}
 }
 
+const external = { id: "external", name: "External", models: { model: { id: "model" } } }
+const catalog = { data: { all: [external], connected: ["external"], default: { external: "model" } } }
+
+function backend(list: (input: { directory: string }) => Promise<typeof catalog>) {
+  return connection(true, {
+    kilo: { authStatus: async () => ({ data: { authenticated: false } }) },
+    provider: { list },
+  })
+}
+
+describe("KiloProvider provider startup", () => {
+  it("keeps native chat startup on the bound worktree", async () => {
+    const reads: string[] = []
+    const service = backend(async ({ directory }) => {
+      reads.push(directory)
+      return catalog
+    })
+    const panel = new KiloProvider({} as never, service as never, undefined, {
+      rootDirectory: () => "/window",
+      nativeSessionScope: { root: "/project", directory: "/worktree", validate: () => {} } as never,
+    }) as unknown as Internals
+    stub(panel)
+    await panel.fetchAndSendProviders(true)
+    expect(reads).toEqual(["/worktree"])
+  })
+
+  it("starts loading providers before pending session refresh completes", async () => {
+    const requests: string[] = []
+    const internal = provider(
+      backend(async ({ directory }) => {
+        requests.push(directory)
+        return catalog
+      }),
+    )
+    stub(internal)
+    const entered = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<void>()
+    internal.flushPendingSessionRefresh = () => {
+      entered.resolve()
+      return pending.promise
+    }
+
+    const init = internal.initializeConnection()
+    await entered.promise
+    try {
+      expect(requests).toEqual(["/repo"])
+    } finally {
+      pending.resolve()
+      await init
+    }
+  })
+
+  it("does not restart a provider fetch when the webview requests it during initialization", async () => {
+    const pending = Promise.withResolvers<typeof catalog>()
+    let calls = 0
+    const internal = provider(
+      backend(() => {
+        calls++
+        return pending.promise
+      }),
+    )
+    stub(internal)
+    const messages: unknown[] = []
+    internal.webview = { postMessage: async (message) => messages.push(message) }
+
+    const first = internal.fetchAndSendProviders(true)
+    const second = internal.fetchAndSendProviders(true)
+    pending.resolve(catalog)
+    await Promise.all([first, second])
+
+    expect(calls).toBe(1)
+    expect(messages).toEqual([expect.objectContaining({ type: "providersLoaded" })])
+  })
+
+  it("reuses a recent catalog across views only for the same backend and directory", async () => {
+    const requests: string[] = []
+    const list = async ({ directory }: { directory: string }) => {
+      requests.push(directory)
+      return catalog
+    }
+    const service = backend(list)
+    const sidebar = provider(service)
+    const tab = provider(service)
+    stub(sidebar)
+    stub(tab)
+    const messages: unknown[] = []
+    tab.webview = { postMessage: async (message) => messages.push(message) }
+
+    await sidebar.fetchAndSendProviders()
+    await tab.fetchAndSendProviders(true)
+    expect(requests).toEqual(["/repo"])
+    expect(messages).toEqual([expect.objectContaining({ type: "providersLoaded", providers: { external } })])
+
+    await provider(service, () => "/worktree").fetchAndSendProviders(true)
+    await provider(backend(list)).fetchAndSendProviders(true)
+    sidebar.authCtx.invalidateProviders()
+    await tab.fetchAndSendProviders(true)
+    expect(requests).toEqual(["/repo", "/worktree", "/repo", "/repo"])
+    await tab.fetchAndSendProviders()
+    expect(requests).toHaveLength(5)
+  })
+})
+
 describe("KiloProvider providers on reconnect", () => {
+  it("does not use the window root for an unresolved Settings project", async () => {
+    const reads: string[] = []
+    const service = backend(async ({ directory }) => {
+      reads.push(directory)
+      return catalog
+    })
+    const panel = new KiloProvider({} as never, service as never, undefined, {
+      rootDirectory: () => "/window",
+      projectDirectory: null,
+      settingsPanel: () => ({ projectId: "missing" }),
+    }) as unknown as Internals
+    const messages: unknown[] = []
+    panel.webview = { postMessage: async (message) => messages.push(message) }
+    await panel.fetchAndSendProviders()
+    expect(reads).toEqual([])
+    expect(messages).toEqual([expect.objectContaining({ type: "providersLoadFailed" })])
+  })
+
+  it("reconnects to B with the same client and ignores a pre-disconnect read", async () => {
+    const reads: string[] = []
+    const gate = Promise.withResolvers<typeof catalog>()
+    const service = backend(async ({ directory }) => {
+      reads.push(directory)
+      return reads.length === 2 ? gate.promise : catalog
+    })
+    const panel = provider(service)
+    stub(panel)
+    const messages: Array<Record<string, unknown>> = []
+    panel.webview = { postMessage: async (message) => messages.push(message as Record<string, unknown>) }
+    await panel.initializeConnection()
+    const stale = panel.fetchAndSendProviders()
+    service.emitState("disconnected")
+    panel.setProjectDirectory("/b")
+    await panel.fetchAndSendProviders(true)
+    expect(messages.at(-1)?.type).toBe("providersLoadFailed")
+    service.emitState("connected")
+    await panel.providersRefresh
+    expect(reads).toEqual(["/repo", "/repo", "/b"])
+    const count = messages.filter((m) => String(m.type).startsWith("providers")).length
+    gate.reject(new Error("disconnected"))
+    await stale
+    expect(messages.filter((m) => String(m.type).startsWith("providers"))).toHaveLength(count)
+  })
+
+  it("binds OAuth to the displayed directory, not the workspace root", async () => {
+    const calls: string[] = []
+    const service = connection(true, {
+      provider: {
+        list: async () => catalog,
+        oauth: {
+          authorize: async ({ directory }: { directory: string }) => {
+            calls.push(directory)
+            return { data: { method: "code" } }
+          },
+        },
+      },
+      kilo: { authStatus: async () => ({ data: { authenticated: false } }) },
+    })
+    const panel = provider(service)
+    const messages: Array<Record<string, unknown>> = []
+    panel.webview = { postMessage: async (message) => messages.push(message as Record<string, unknown>) }
+    panel.setProjectDirectory("/b")
+    await panel.providersRefresh
+    await panel.handleProviderAction({
+      type: "authorizeProviderOAuth",
+      requestId: "fixture",
+      providerID: "external",
+      scope: messages.at(-1)?.scope,
+    })
+    expect(calls).toEqual(["/b"])
+    expect(messages.at(-1)?.type).toBe("providerOAuthReady")
+  })
+
+  it.each([false, true])("isolates retained A -> B -> A reads and submitted actions (reject: %s)", async (reject) => {
+    const first = Promise.withResolvers<typeof catalog>()
+    const write = Promise.withResolvers<void>()
+    const reads: string[] = []
+    const writes: string[] = []
+    const service = connection(true, {
+      kilo: { authStatus: async () => ({ data: { authenticated: false } }) },
+      provider: {
+        list: async ({ directory }: { directory: string }) => {
+          reads.push(directory)
+          return reads.length === 2 ? first.promise : catalog
+        },
+      },
+      auth: {
+        set: async () => {
+          writes.push("set")
+          await write.promise
+        },
+      },
+      global: { dispose: async () => {} },
+    })
+    const panel = provider(service)
+    const messages: Array<Record<string, unknown>> = []
+    panel.webview = { postMessage: async (msg) => messages.push(msg as Record<string, unknown>) }
+    panel.setProjectDirectory("/a")
+    await panel.providersRefresh
+    expect(reads).toEqual(["/a"])
+    const action = {
+      type: "connectProvider",
+      requestId: "fixture",
+      providerID: "external",
+      apiKey: "fixture-only",
+      scope: messages.find((msg) => msg.type === "providersLoaded")?.scope,
+    }
+    const sending = panel.handleProviderAction(action)
+    expect(writes).toEqual(["set"])
+    const pending = panel.fetchAndSendProviders()
+    panel.setProjectDirectory("/b")
+    await panel.providersRefresh
+    await panel.handleProviderAction(action)
+    panel.setProjectDirectory("/a")
+    await panel.providersRefresh
+    await panel.handleProviderAction(action)
+    expect(writes).toEqual(["set"])
+    const count = messages.length
+    if (reject) {
+      first.reject(new Error("old read"))
+      write.reject(new Error("old save"))
+    } else {
+      first.resolve(catalog)
+      write.resolve()
+    }
+    await Promise.all([pending, sending])
+    expect(reads).toEqual(["/a", "/a", "/b", "/a"])
+    expect(messages).toHaveLength(count)
+  })
+
   it("recovers providers against the selected project without reconnecting", async () => {
     let dir = "/unavailable"
     const requests: string[] = []

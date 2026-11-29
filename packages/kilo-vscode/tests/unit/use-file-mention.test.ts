@@ -1,6 +1,27 @@
 import { describe, expect, it } from "bun:test"
 import { createRoot, createSignal } from "solid-js"
 import { useFileMention } from "../../webview-ui/src/hooks/useFileMention"
+import { drafts, mentionDrafts, savePromptDraft } from "../../webview-ui/src/utils/draft-store"
+
+it("keeps an old project mention styled but never attaches the new project's same-named file", () => {
+  const [dir, setDir] = createSignal("")
+  const ctx = { postMessage: () => {}, onMessage: () => () => {} }
+  const mention = useFileMention(ctx, undefined, undefined, undefined, undefined, dir)
+  mention.seedFromParts(["note.txt"], "@note.txt")
+  expect(mention.mentionedPaths()).toEqual(new Set(["note.txt"]))
+  expect(mention.parseFileAttachments("@note.txt")).toEqual([])
+  setDir("/project-a")
+  mention.addPaths(["note.txt"], "/project-a")
+  expect(mention.parseFileAttachments("@note.txt").map((part) => part.url)).toEqual(["file:///project-a/note.txt"])
+  setDir("/project-b")
+  mention.seedFromText("@note.txt")
+  expect(mention.mentionedPaths()).toEqual(new Set(["note.txt"]))
+  expect(mention.parseFileAttachments("@note.txt")).toEqual([])
+  mention.seedFromParts(["old file.txt"], "@old file.txt", [{ path: "old file.txt", url: "file:///project-a/old%20file.txt" }])
+  expect(mention.parseFileAttachments("@old file.txt")).toEqual([])
+  setDir("/project-a")
+  expect(mention.parseFileAttachments("@old file.txt").map((part) => part.url)).toEqual(["file:///project-a/old%20file.txt"])
+})
 import {
   FILE_PICKER_RESULT,
   MODEL_RESULT,
@@ -103,6 +124,74 @@ function key(key: "ArrowLeft" | "ArrowRight") {
 }
 
 describe("useFileMention", () => {
+  it.each(["pick", "restore"])("uses only the latest %s for a same-named file", (latest) => {
+    const [dir, setDir] = createSignal("/a")
+    createRoot((dispose) => {
+      const ctx = { postMessage() {}, onMessage: () => () => {} }
+      const mention = useFileMention(ctx, undefined, undefined, undefined, undefined, dir)
+      const path = "note.txt"
+      const text = `@${path}`
+      const pick = () => {
+        const input = editor("@note")
+        mockDocument(input)
+        try {
+          mention.onInput(input.value, input.selectionStart)
+          mention.selectMention({ type: "file", value: path }, input, () => {})
+        } finally {
+          restoreDocument()
+        }
+      }
+      const restore = () => mention.seedFromParts([path], text, [{ path, url: `file://${dir()}/${path}` }])
+      if (latest === "pick") restore()
+      else pick()
+      setDir("/b")
+      if (latest === "pick") pick()
+      else restore()
+      expect(mention.parseFileAttachments(text).map((part) => part.url)).toEqual(["file:///b/note.txt"])
+      setDir("/a")
+      expect(mention.parseFileAttachments(text)).toEqual([])
+      expect(mention.mentionedPaths().has(path)).toBe(true)
+      dispose()
+    })
+  })
+
+  it("round-trips only live draft origins through unmount in another project", () => {
+    const key = "prompt:test:session:mentions"
+    const ctx = { postMessage() {}, onMessage: () => () => {} }
+    const [dir, setDir] = createSignal("/a")
+    const mount = () => useFileMention(ctx, undefined, undefined, undefined, undefined, dir)
+    const text = "@my note.txt @old.txt @unknown.txt"
+    try {
+      createRoot((dispose) => {
+        const mention = mount()
+        mention.addPaths(["my note.txt", "removed.txt"], dir())
+        mention.seedFromParts(["old.txt", "unknown.txt"], text, [{ path: "old.txt", url: "file:///a/old.txt" }])
+        setDir("/b")
+        savePromptDraft(key, text, [], [], undefined, undefined, undefined, undefined, mention.snapshot(text))
+        dispose()
+      })
+      createRoot((dispose) => {
+        const mention = mount()
+        const draft = drafts.get(key)!
+        mention.restore(draft, mentionDrafts.get(key))
+        expect(mention.mentionedPaths()).toEqual(new Set(["my note.txt", "old.txt", "unknown.txt"]))
+        expect(mention.parseFileAttachments(draft)).toEqual([])
+        setDir("/a")
+        expect(mention.parseFileAttachments(draft).map((part) => part.url).sort()).toEqual([
+          "file:///a/my%20note.txt",
+          "file:///a/old.txt",
+        ])
+        expect(mention.parseFileAttachments("@removed.txt")).toEqual([])
+        mention.restore(draft)
+        expect(mention.parseFileAttachments(draft)).toEqual([])
+        dispose()
+      })
+    } finally {
+      savePromptDraft(key, "", [], [])
+    }
+    expect(mentionDrafts.has(key)).toBe(false)
+  })
+
   it("keeps previous file results visible while the next search is pending", async () => {
     const posted: WebviewMessage[] = []
     const handlers = new Set<(message: ExtensionMessage) => void>()

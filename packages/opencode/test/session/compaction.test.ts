@@ -18,6 +18,7 @@ import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { SessionStatus } from "../../src/session/status"
 import { SessionSummary } from "../../src/session/summary"
+import { KiloSessionMessageOrder } from "@/kilocode/session/message-order" // kilocode_change
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionExecution } from "@opencode-ai/core/session/execution"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
@@ -190,6 +191,7 @@ function createCompactionMarker(sessionID: SessionID) {
         type: "compaction",
         auto: false,
       })
+      return msg // kilocode_change
     }),
   )
 }
@@ -213,10 +215,31 @@ function fake(
 
 // kilocode_change start - the stub renders a summary part like the real processor
 function processorLayer(result: "continue" | "compact") {
-  return LayerNode.make({ service: SessionProcessorModule.SessionProcessor.Service, deps: [SessionNs.node], layer: Layer.effect(SessionProcessorModule.SessionProcessor.Service, Effect.gen(function* () {
-    const sessions = yield* SessionNs.Service
-    return SessionProcessorModule.SessionProcessor.Service.of({ create: Effect.fn("TestSessionProcessor.create")((input) => Effect.succeed(fake(input, result, (msg) => sessions.updatePart({ id: PartID.ascending(), messageID: msg.id, sessionID: msg.sessionID, type: "text", text: "stub summary" })))) })
-  })) })
+  return LayerNode.make({
+    service: SessionProcessorModule.SessionProcessor.Service,
+    deps: [SessionNs.node],
+    layer: Layer.effect(
+      SessionProcessorModule.SessionProcessor.Service,
+      Effect.gen(function* () {
+        const sessions = yield* SessionNs.Service
+        return SessionProcessorModule.SessionProcessor.Service.of({
+          create: Effect.fn("TestSessionProcessor.create")((input) =>
+            Effect.succeed(
+              fake(input, result, (msg) =>
+                sessions.updatePart({
+                  id: PartID.ascending(),
+                  messageID: msg.id,
+                  sessionID: msg.sessionID,
+                  type: "text",
+                  text: "stub summary",
+                }),
+              ),
+            ),
+          ),
+        })
+      }),
+    ),
+  })
 } // kilocode_change end
 
 function cfg(compaction?: ConfigV1.Info["compaction"]) {
@@ -1346,6 +1369,15 @@ describe("session.compaction.process", () => {
           const ssn = yield* SessionNs.Service
           const session = yield* ssn.create({})
           const msg = yield* createUserMessage(session.id, "hello")
+          yield* ssn.updatePart({
+            // kilocode_change start - persist the marker before the summary exists
+            id: PartID.ascending(),
+            sessionID: session.id,
+            messageID: msg.id,
+            type: "compaction",
+            auto: false,
+          })
+          // kilocode_change end
           const msgs = yield* ssn.messages({ sessionID: session.id })
           const fiber = yield* SessionCompaction.use
             .process({
@@ -1356,14 +1388,8 @@ describe("session.compaction.process", () => {
             })
             .pipe(Effect.forkChild)
 
-          // kilocode_change start - Effect 4.x timeout throws TimeoutError on the error
-          // channel; on loaded Windows CI runners the fiber may not reach the trigger or
-          // terminate within the inner deadlines. Swallow the ready timeout and remove the
-          // Fiber.await timeout since Fiber.interrupt already waits for termination.
-          yield* Deferred.await(ready).pipe(
-            Effect.timeout("1 second"),
-            Effect.catchTag("TimeoutError", () => Effect.void),
-          )
+          // kilocode_change start - interrupt after the compaction hook is reached
+          yield* Deferred.await(ready).pipe(Effect.timeout("15 seconds"))
           yield* Fiber.interrupt(fiber)
           const exit = yield* Fiber.await(fiber)
           // kilocode_change end
@@ -1372,10 +1398,67 @@ describe("session.compaction.process", () => {
           expect(Exit.isFailure(exit)).toBe(true)
           if (Exit.isFailure(exit)) expect(Cause.hasInterrupts(exit.cause)).toBe(true)
           expect(all.some((msg) => msg.info.role === "assistant" && msg.info.summary)).toBe(false)
+          expect(KiloSessionMessageOrder.latest(all).tasks).toEqual([]) // kilocode_change
         }).pipe(withCompaction({ plugin: plugin(ready), snapshot: snap })) // kilocode_change - avoid git snapshot startup
       }),
-    {}, // kilocode_change - isolate cancellation from git setup
+    { timeout: 30_000 }, // kilocode_change - isolate cancellation from git setup
   )
+
+  // kilocode_change start - exercise cancellation after persistence without relying on retry timing
+  itCompaction.instance(
+    "settles a persisted summary without dropping other pending compaction work",
+    () =>
+      Effect.gen(function* () {
+        const ready = yield* Deferred.make<void>()
+        const stub = llm()
+        stub.push(Stream.fromEffect(Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.never))))
+        yield* Effect.gen(function* () {
+          const ssn = yield* SessionNs.Service
+          const session = yield* ssn.create({})
+          const other = yield* createUserMessage(session.id, "keep me")
+          const keep = yield* ssn.updatePart({
+            id: PartID.ascending(),
+            sessionID: session.id,
+            messageID: other.id,
+            type: "compaction",
+            auto: false,
+          })
+          const msg = yield* createUserMessage(session.id, "history")
+          const cancel = yield* ssn.updatePart({
+            id: PartID.ascending(),
+            sessionID: session.id,
+            messageID: msg.id,
+            type: "compaction",
+            auto: false,
+          })
+          const fiber = yield* SessionCompaction.use
+            .process({
+              parentID: msg.id,
+              messages: yield* ssn.messages({ sessionID: session.id }),
+              sessionID: session.id,
+              auto: false,
+            })
+            .pipe(Effect.forkChild)
+          yield* Deferred.await(ready).pipe(Effect.timeout("15 seconds"))
+          expect(
+            (yield* ssn.messages({ sessionID: session.id })).some(
+              (item) => item.info.role === "assistant" && item.info.summary && item.info.parentID === msg.id,
+            ),
+          ).toBe(true)
+          yield* Fiber.interrupt(fiber)
+
+          const history = yield* ssn.messages({ sessionID: session.id })
+          expect(history.find((item) => item.info.id === msg.id)?.parts.map((part) => part.id)).not.toContain(cancel.id)
+          expect(history.find((item) => item.info.role === "assistant" && item.info.summary)?.info).toMatchObject({
+            finish: "error",
+            error: { name: "MessageAbortedError" },
+          })
+          expect(KiloSessionMessageOrder.latest(history).tasks.map((task) => task.id)).toEqual([keep.id])
+        }).pipe(withCompaction({ llm: stub.llmLayer, snapshot: snap }))
+      }),
+    { timeout: 30_000 },
+  )
+  // kilocode_change end
 
   itCompaction.instance(
     "silently drops reasoning-delta arriving without prior reasoning-start",
@@ -1527,6 +1610,16 @@ describe("session.compaction.process", () => {
         expect(parent).toBeTruthy()
         yield* SessionCompaction.use.process({ parentID: parent!, messages: msgs, sessionID: session.id, auto: false })
 
+        // kilocode_change start - a stored truncated summary must not replace the last successful anchor
+        const marker = yield* createCompactionMarker(session.id)
+        const partial = yield* createSummaryAssistantMessage(
+          session.id,
+          marker.id,
+          (yield* TestInstance).directory,
+          "partial text",
+        )
+        yield* ssn.updateMessage({ ...partial, finish: "length" })
+        // kilocode_change end
         yield* createUserMessage(session.id, "latest turn")
         yield* createCompactionMarker(session.id)
 
@@ -1542,9 +1635,9 @@ describe("session.compaction.process", () => {
         expect(captured).toContain("summary of the conversation before the <conversation> above")
         expect(captured).toContain("## Important Details")
         expect(captured).toContain("## Work State")
-      }).pipe(withCompaction({ llm: stub.llmLayer }))
+      }).pipe(withCompaction({ llm: stub.llmLayer, snapshot: snap })) // kilocode_change - test summary anchoring, not git snapshots
     },
-    { git: true },
+    { timeout: 30_000 }, // kilocode_change
   )
 
   itCompaction.instance(
@@ -1865,48 +1958,46 @@ describe("session.compaction.process", () => {
     }),
   )
 
-  itCompaction.instance(
-    "flags a continue with no rendered part even when the processor left no completion time",
-    () =>
-      Effect.gen(function* () {
-        const ssn = yield* SessionNs.Service
-        const session = yield* ssn.create({})
-        yield* createUserMessage(session.id, "first")
-        yield* createSummaryCompaction(session.id)
+  itCompaction.instance("flags a continue with no rendered part even when the processor left no completion time", () =>
+    Effect.gen(function* () {
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      yield* createUserMessage(session.id, "first")
+      yield* createSummaryCompaction(session.id)
 
-        const msgs = yield* ssn.messages({ sessionID: session.id })
-        const parent = msgs.at(-1)?.info.id
-        expect(parent).toBeTruthy()
-        const result = yield* SessionCompaction.use.process({
-          parentID: parent!,
-          messages: msgs,
-          sessionID: session.id,
-          auto: false,
-        })
+      const msgs = yield* ssn.messages({ sessionID: session.id })
+      const parent = msgs.at(-1)?.info.id
+      expect(parent).toBeTruthy()
+      const result = yield* SessionCompaction.use.process({
+        parentID: parent!,
+        messages: msgs,
+        sessionID: session.id,
+        auto: false,
+      })
 
-        const compacted = (yield* ssn.messages({ sessionID: session.id })).find(
-          (msg) => msg.info.role === "assistant" && msg.info.summary,
-        )
+      const compacted = (yield* ssn.messages({ sessionID: session.id })).find(
+        (msg) => msg.info.role === "assistant" && msg.info.summary,
+      )
 
-        expect(result).toBe("stop")
-        expect(compacted?.info.role).toBe("assistant")
-        if (compacted?.info.role !== "assistant") return
-        expect(compacted.info.error?.name).toBe("APIError")
-        if (compacted.info.error?.name !== "APIError") return
-        expect(compacted.info.error.data.message).toContain("Compaction did not run")
+      expect(result).toBe("stop")
+      expect(compacted?.info.role).toBe("assistant")
+      if (compacted?.info.role !== "assistant") return
+      expect(compacted.info.error?.name).toBe("APIError")
+      if (compacted.info.error?.name !== "APIError") return
+      expect(compacted.info.error.data.message).toContain("Compaction did not run")
 
-        const part = yield* readCompactionPart(session.id)
-        expect(part?.tail_start_id).toBeUndefined()
-      }).pipe(
-        Effect.provide(
-          AppNodeBuilder.build(compactionTestNode, [
-            [Provider.node, wide().layer],
-            [RuntimeFlags.node, RuntimeFlags.layer({ experimentalEventSystem: true })],
-            [SessionSummary.node, summary],
-            [SessionProcessorModule.SessionProcessor.node, blankProcessor],
-          ]),
-        ),
+      const part = yield* readCompactionPart(session.id)
+      expect(part?.tail_start_id).toBeUndefined()
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(compactionTestNode, [
+          [Provider.node, wide().layer],
+          [RuntimeFlags.node, RuntimeFlags.layer({ experimentalEventSystem: true })],
+          [SessionSummary.node, summary],
+          [SessionProcessorModule.SessionProcessor.node, blankProcessor],
+        ]),
       ),
+    ),
   )
   // kilocode_change end
 })

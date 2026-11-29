@@ -301,7 +301,7 @@ export const ModeSwitcher: Component<ModeSwitcherProps> = (props) => {
         value={session.selectedAgent(id())}
         blocked={props.blocked}
         onSelect={(name) => {
-          session.selectAgent(name, id())
+          session.selectAgent(name, id(), true)
           requestAnimationFrame(() =>
             window.dispatchEvent(new CustomEvent("focusPrompt", { detail: { source: props.trigger } })),
           )

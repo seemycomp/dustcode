@@ -35,7 +35,7 @@ export interface TranscriptAssistantRow extends TranscriptMeta {
   copy?: string
   timing?: TurnTiming
   process?: boolean
-  compaction?: boolean
+  compaction?: "running" | "completed" | "failed" | "interrupted" | "unconfirmed"
 }
 
 export interface TranscriptWorkRow extends TranscriptMeta {
@@ -192,6 +192,16 @@ function compactionGroup(turn: MessageTurn, user: Part[], parts: (id: string) =>
     parts: group.flatMap((msg) => parts(msg.id)),
     messages: group,
   }
+}
+
+function compaction(msg: Message, live: boolean, terminal: boolean): NonNullable<TranscriptAssistantRow["compaction"]> {
+  if (!terminal) return "unconfirmed"
+  if (msg.summary === true) {
+    if (msg.error?.name === "MessageAbortedError") return "interrupted"
+    if (msg.error || msg.finish === "error") return "failed"
+    if (msg.time?.completed != null && msg.finish) return msg.finish === "length" ? "failed" : "completed"
+  }
+  return live ? "running" : "unconfirmed"
 }
 
 function finalAnswer(part: Part) {
@@ -356,7 +366,7 @@ export function transcriptRows(
         parts: grouped.parts,
         copy: copied,
         process: false,
-        compaction: true,
+        compaction: compaction(grouped.message, meta.live, terminal(grouped.message)),
       })
     }
     for (const msg of turn.assistant) {

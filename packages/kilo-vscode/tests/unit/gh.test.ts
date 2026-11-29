@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test"
 import * as fs from "fs"
 import * as os from "os"
 import * as path from "path"
+import { setTimeout as delay } from "node:timers/promises"
 import { execGhRead } from "../../src/agent-manager/gh"
 import { PRStatusPoller } from "../../src/agent-manager/PRStatusPoller"
 import { Semaphore } from "../../src/agent-manager/semaphore"
@@ -15,20 +16,34 @@ function setPlatform(value: string): void {
 }
 
 function link(src: string, dest: string): void {
+  // Windows keeps the running test executable mapped, including its hard links.
+  if (host === "win32") return fs.copyFileSync(src, dest)
   try {
     fs.linkSync(src, dest)
   } catch {
     fs.copyFileSync(src, dest)
   }
-  if (host !== "win32") fs.chmodSync(dest, 0o755)
+  fs.chmodSync(dest, 0o755)
 }
 
-function fakeBin(): { dir: string; cleanup: () => void } {
+function fakeBin() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-process-"))
   const name = host === "win32" ? "gh.exe" : "gh"
   try {
     link(process.execPath, path.join(dir, name))
-    return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) }
+    return {
+      dir,
+      cleanup: async () => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await fs.promises.rm(dir, { recursive: true, force: true })
+          } catch (err) {
+            if (host !== "win32" || attempt >= 12 || (err as NodeJS.ErrnoException).code !== "EBUSY") throw err
+            await delay(100)
+          }
+        }
+      },
+    }
   } catch (error) {
     fs.rmSync(dir, { recursive: true, force: true })
     throw error
@@ -62,7 +77,7 @@ async function fixture(run: (dir: string) => Promise<void>): Promise<void> {
   } finally {
     if (previous === undefined) delete process.env.PATH
     if (previous !== undefined) process.env.PATH = previous
-    bin.cleanup()
+    await bin.cleanup()
   }
 }
 
@@ -99,7 +114,7 @@ describe("execGhRead", () => {
       const { stdout } = await execGhRead(["-e", "console.log(process.env.TZ)"], { env: child })
       expect(stdout.trim()).toBe("UTC")
     } finally {
-      bin.cleanup()
+      await bin.cleanup()
     }
   })
 
@@ -112,7 +127,7 @@ describe("execGhRead", () => {
       const { stdout } = await execGhRead(["-e", "console.log(process.env.TZ)"], { env: child })
       expect(stdout.trim()).toBe("Europe/London")
     } finally {
-      bin.cleanup()
+      await bin.cleanup()
     }
   })
 

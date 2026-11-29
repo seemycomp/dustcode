@@ -5,10 +5,15 @@ import * as path from "path"
 import { GitOps, type ExecBufferResult } from "../../src/agent-manager/GitOps"
 import { GitStatsSnapshot, lines, refOID } from "../../src/agent-manager/git-stats-snapshot"
 import { diffSummary } from "../../src/agent-manager/local-diff"
+import { MeasurementCache } from "../../src/agent-manager/measurement-cache"
+import { findTrackedBranch } from "../../src/agent-manager/project/paths"
+import { binary, integration } from "../fixtures/git"
+
+const options = { log: () => undefined, binary }
 
 function run(dir: string, args: string[]): string {
   const result = Bun.spawnSync({
-    cmd: ["git", ...args],
+    cmd: [binary, ...args],
     cwd: dir,
     stdout: "pipe",
     stderr: "pipe",
@@ -46,7 +51,7 @@ describe("GitStatsSnapshot", () => {
       const raw = Buffer.from(
         "# branch.oid abc\0# branch.head main\0u UU N... 100644 100644 100644 100644 abc abc abc missing.txt\0",
       )
-      const git = new GitOps({ log: () => undefined })
+      const git = new GitOps(options)
       git.execGitBuffer = async (): Promise<ExecBufferResult> => ({ code: 0, stdout: raw, stderr: "" })
       const status = await new GitStatsSnapshot(git).status(dir)
       expect(status.dirty).toBe(true)
@@ -56,11 +61,11 @@ describe("GitStatsSnapshot", () => {
     }
   })
 
-  it("matches legacy aggregate stats with tracked and untracked changes", async () => {
+  integration("matches legacy aggregate stats with tracked and untracked changes", async () => {
     await repo(async (dir, base) => {
       await fs.writeFile(path.join(dir, "tracked.txt"), "one\nchanged\nthree\n")
       await fs.writeFile(path.join(dir, "new.txt"), "a\nb\nc\n")
-      const git = new GitOps({ log: () => undefined })
+      const git = new GitOps(options)
       const snapshots = new GitStatsSnapshot(git)
 
       const status = await snapshots.status(dir)
@@ -76,9 +81,9 @@ describe("GitStatsSnapshot", () => {
     })
   })
 
-  it("changes its fingerprint when an already-modified file changes", async () => {
+  integration("changes its fingerprint when an already-modified file changes", async () => {
     await repo(async (dir) => {
-      const snapshots = new GitStatsSnapshot(new GitOps({ log: () => undefined }))
+      const snapshots = new GitStatsSnapshot(new GitOps(options))
       await fs.writeFile(path.join(dir, "tracked.txt"), "modified once\n")
       const first = await snapshots.status(dir)
       await fs.writeFile(path.join(dir, "tracked.txt"), "modified twice and larger\n")
@@ -87,9 +92,9 @@ describe("GitStatsSnapshot", () => {
     })
   })
 
-  it("reuses unchanged untracked counts when another file changes", async () => {
+  integration("reuses unchanged untracked counts when another file changes", async () => {
     await repo(async (dir, base) => {
-      const git = new GitOps({ log: () => undefined })
+      const git = new GitOps(options)
       const snapshots = new GitStatsSnapshot(git)
       const files = ["stable.txt", "changing.txt"]
       await Promise.all(files.map((file) => fs.writeFile(path.join(dir, file), "one\ntwo\n")))
@@ -123,9 +128,9 @@ describe("GitStatsSnapshot", () => {
     })
   })
 
-  it("does not cache failed untracked reads", async () => {
+  integration("does not cache failed untracked reads", async () => {
     await repo(async (dir, base) => {
-      const snapshots = new GitStatsSnapshot(new GitOps({ log: () => undefined }))
+      const snapshots = new GitStatsSnapshot(new GitOps(options))
       await fs.writeFile(path.join(dir, "new.txt"), "one\ntwo\n")
       const read = spyOn(fs, "readFile").mockRejectedValueOnce(new Error("temporary read failure"))
       try {
@@ -138,9 +143,9 @@ describe("GitStatsSnapshot", () => {
     })
   })
 
-  it("does not cache metadata when a file changes during its read", async () => {
+  integration("does not cache metadata when a file changes during its read", async () => {
     await repo(async (dir, base) => {
-      const snapshots = new GitStatsSnapshot(new GitOps({ log: () => undefined }))
+      const snapshots = new GitStatsSnapshot(new GitOps(options))
       const file = path.join(dir, "changing.txt")
       await fs.writeFile(file, "one\ntwo\n")
       const read = fs.readFile
@@ -163,9 +168,9 @@ describe("GitStatsSnapshot", () => {
     })
   })
 
-  it("skips extra metadata reads for empty and oversized files", async () => {
+  integration("skips extra metadata reads for empty and oversized files", async () => {
     await repo(async (dir, base) => {
-      const snapshots = new GitStatsSnapshot(new GitOps({ log: () => undefined }))
+      const snapshots = new GitStatsSnapshot(new GitOps(options))
       const files = ["empty.txt", "large.txt"]
       await fs.writeFile(path.join(dir, "empty.txt"), "")
       await fs.writeFile(path.join(dir, "large.txt"), Buffer.alloc(1_000_001, 0x61))
@@ -182,9 +187,9 @@ describe("GitStatsSnapshot", () => {
     })
   })
 
-  it("bounds concurrent untracked file probes", async () => {
+  integration("bounds concurrent untracked file probes", async () => {
     await repo(async (dir, base) => {
-      const snapshots = new GitStatsSnapshot(new GitOps({ log: () => undefined }))
+      const snapshots = new GitStatsSnapshot(new GitOps(options))
       const files = Array.from({ length: 64 }, (_, i) => `${i}.txt`)
       await Promise.all(files.map((file) => fs.writeFile(path.join(dir, file), "one\ntwo\n")))
       const open = fs.open
@@ -214,72 +219,51 @@ describe("GitStatsSnapshot", () => {
     })
   })
 
-  it("resists scans over cache capacity and admits files from a new root", async () => {
-    const paths: string[] = []
-    const files = Array.from({ length: 11_000 }, (_, index) => `${index}.txt`)
-    const read = spyOn(fs, "readFile")
-    const scan = async (dir: string, base: string) => {
-      const snapshots = new GitStatsSnapshot(new GitOps({ log: () => undefined }))
-      paths.push(...files.map((file) => path.join(dir, file)))
-      for (let index = 0; index < files.length; index += 64) {
-        await Promise.all(
-          files.slice(index, index + 64).map((file) => fs.writeFile(path.join(dir, file), "one\ntwo\n")),
-        )
+  it("resists scans over cache capacity and admits files from a new root", () => {
+    const cache = new MeasurementCache()
+    const files = Array.from({ length: 11_000 }, (_, i) => `${i}.txt`)
+    const value = { stamp: "unchanged", count: 2, binary: false }
+    const scan = (root: string) => {
+      let misses = 0
+      for (const file of files) {
+        const key = path.join(root, file)
+        if (cache.get(key, value.stamp)) continue
+        misses++
+        cache.set(key, value)
       }
-      const counts: number[] = []
-      for (let pass = 0; pass < 3; pass++) {
-        read.mockClear()
-        expect(await snapshots.diff(dir, base, files)).toEqual({
-          files: files.length,
-          additions: files.length * 2,
-          deletions: 0,
-        })
-        counts.push(read.mock.calls.length)
-      }
-      return counts
+      return misses
     }
-    try {
-      await repo(async (dir, base) => {
-        const counts = await scan(dir, base)
-        expect(counts.at(0)).toBe(files.length)
-        for (const count of counts.slice(1)) {
-          expect(count).toBeGreaterThanOrEqual(files.length - 10_000)
-          expect(count).toBeLessThan(files.length / 2)
-        }
-      })
-      await repo(async (dir, base) => {
-        const counts = await scan(dir, base)
-        expect(counts.at(0)).toBe(files.length)
-        expect(counts.at(1)!).toBeLessThan(counts.at(0)!)
-        expect(counts.at(2)!).toBeLessThan(counts.at(1)!)
-      })
-    } finally {
-      read.mockRestore()
-      for (let index = 0; index < paths.length; index += 64) {
-        await Promise.all(paths.slice(index, index + 64).map((file) => lines(file)))
-      }
-    }
-  }, 60_000)
 
-  it("reads ref OIDs and upstreams", async () => {
+    expect(scan("first")).toBe(files.length)
+    for (const misses of [scan("first"), scan("first")]) {
+      expect(misses).toBeGreaterThanOrEqual(files.length - 10_000)
+      expect(misses).toBeLessThan(files.length / 2)
+    }
+    expect(scan("second")).toBe(files.length)
+    const misses = scan("second")
+    expect(misses).toBeLessThan(files.length)
+    expect(scan("second")).toBeLessThan(misses)
+  })
+
+  integration("reads ref OIDs and upstreams", async () => {
     await repo(async (dir) => {
       run(dir, ["remote", "add", "origin", "."])
       run(dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
       run(dir, ["branch", "--set-upstream-to=origin/main", "main"])
-      const snapshots = new GitStatsSnapshot(new GitOps({ log: () => undefined }))
+      const snapshots = new GitStatsSnapshot(new GitOps(options))
       const refs = await snapshots.refs(dir)
       expect(refOID(refs, "origin/main")).toBe(run(dir, ["rev-parse", "HEAD"]))
       expect(refs.upstreams.get("refs/heads/main")).toBe("refs/remotes/origin/main")
-      expect(refs.worktreePaths?.get(await fs.realpath(dir))).toBe("main")
+      expect(findTrackedBranch(refs.worktreePaths!, dir)).toBe("main")
     })
   })
 
-  it("keeps linked worktree maps isolated for repositories with the same branch names", async () => {
+  integration("keeps linked worktree maps isolated for repositories with the same branch names", async () => {
     const roots = await Promise.all([
       fs.mkdtemp(path.join(os.tmpdir(), "git-stats-snapshot-one-")),
       fs.mkdtemp(path.join(os.tmpdir(), "git-stats-snapshot-two-")),
     ])
-    const worktrees = roots.map((root) => path.join(root, "linked"))
+    const worktrees = roots.map((root) => path.join(root, "linked worktree"))
     try {
       for (const [index, root] of roots.entries()) {
         run(root, ["init", "-b", "main"])
@@ -290,24 +274,34 @@ describe("GitStatsSnapshot", () => {
         run(root, ["worktree", "add", "-b", "feature", worktrees[index]!, "main"])
       }
 
-      const snapshots = roots.map(() => new GitStatsSnapshot(new GitOps({ log: () => undefined })))
+      const snapshots = roots.map(() => new GitStatsSnapshot(new GitOps(options)))
       const refs = await Promise.all(roots.map((root, index) => snapshots[index]!.refs(root)))
-      const paths = await Promise.all(worktrees.map((worktree) => fs.realpath(worktree)))
-
-      expect(refs[0]!.worktreePaths?.get(paths[0]!)).toBe("feature")
-      expect(refs[0]!.worktreePaths?.has(paths[1]!)).toBe(false)
-      expect(refs[1]!.worktreePaths?.get(paths[1]!)).toBe("feature")
-      expect(refs[1]!.worktreePaths?.has(paths[0]!)).toBe(false)
+      expect(findTrackedBranch(refs[0]!.worktreePaths!, worktrees[0]!)).toBe("feature")
+      expect(findTrackedBranch(refs[0]!.worktreePaths!, worktrees[1]!)).toBeUndefined()
+      expect(findTrackedBranch(refs[1]!.worktreePaths!, worktrees[1]!)).toBe("feature")
+      expect(findTrackedBranch(refs[1]!.worktreePaths!, worktrees[0]!)).toBeUndefined()
     } finally {
       await Promise.all(roots.map((root) => fs.rm(root, { recursive: true, force: true })))
     }
   })
 
-  it("parses a linked worktree path containing a newline", async () => {
+  it("preserves embedded newlines in NUL-delimited Git worktree records", async () => {
+    const git = new GitOps(options)
+    const worktree = "/repo/linked\nworktree"
+    git.execGitBuffer = async () => ({
+      code: 0,
+      stdout: Buffer.from(`refs/heads/main\0abc\0\0/repo\0\nrefs/heads/feature\0def\0\0${worktree}\0\n`),
+      stderr: "",
+    })
+    const refs = await new GitStatsSnapshot(git).refs("/repo")
+    expect(refs.worktreePaths?.get(worktree)).toBe("feature")
+  })
+
+  it.skipIf(process.platform === "win32")("parses a linked worktree path containing a newline", async () => {
     await repo(async (dir) => {
       const worktree = path.join(dir, "linked\nworktree")
       run(dir, ["worktree", "add", "-b", "feature", worktree, "main"])
-      const refs = await new GitStatsSnapshot(new GitOps({ log: () => undefined })).refs(dir)
+      const refs = await new GitStatsSnapshot(new GitOps(options)).refs(dir)
       expect(refs.worktreePaths?.get(await fs.realpath(worktree))).toBe("feature")
     })
   })

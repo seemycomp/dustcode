@@ -3,6 +3,17 @@ import type { MessageV2 } from "@/session/message-v2"
 const chronology = new WeakMap<MessageV2.WithParts, number>()
 
 export namespace KiloSessionMessageOrder {
+  export function completedSummary(info: MessageV2.Info): info is MessageV2.Assistant & { summary: true } {
+    return (
+      info.role === "assistant" &&
+      info.summary === true &&
+      !!info.finish &&
+      info.finish !== "length" &&
+      info.finish !== "error" &&
+      !info.error
+    )
+  }
+
   /** Preserve chronological order before model-facing projections rearrange messages. */
   export function annotate(msgs: MessageV2.WithParts[]) {
     for (const [index, msg] of msgs.entries()) chronology.set(msg, index)
@@ -42,7 +53,12 @@ export namespace KiloSessionMessageOrder {
       }
     }
 
-    const pivot = msgs.findLastIndex((msg) => msg.info.role === "assistant" && msg.info.finish)
+    const pivot = msgs.findLastIndex(
+      (msg) =>
+        msg.info.role === "assistant" &&
+        msg.info.finish &&
+        !(msg.info.summary && msg.info.error?.name === "MessageAbortedError"),
+    )
     const tasks = msgs
       .slice(pivot + 1)
       .reverse()

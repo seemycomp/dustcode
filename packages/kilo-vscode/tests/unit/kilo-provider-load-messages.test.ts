@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from "bun:test"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, mkdtempDisposable, realpath, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { SessionStatus } from "@kilocode/sdk/v2/client"
@@ -258,6 +258,7 @@ function createConnection(client: ReturnType<typeof createClient> | null) {
     prepareTools: async (_dir: string) => {},
     notifyNotificationDismissed: () => undefined,
     pruneSession: () => undefined,
+    clearPermissionSession: () => undefined,
     registerVisible: () => undefined,
     unregisterVisible: () => undefined,
     registerAttached: () => undefined,
@@ -289,7 +290,10 @@ type ProviderInternals = {
   stopCurrentSessionProcesses: (next?: string) => void
   handleEvent: (event: unknown, directory?: string) => void
   setupWebviewMessageHandler: (webview: unknown) => void
+  onBeforeMessage: ((message: Record<string, unknown>) => Promise<Record<string, unknown>>) | null
   handleAbort: (sid?: string, scope?: "session" | "tree") => Promise<void>
+  handleRetrySession: (input: { sessionID: string; requestID: string; attempt: number; next: number }) => Promise<void>
+  withRetry: (fn: () => Promise<{ error?: unknown; response?: Response }>, sid: string, dir: string) => Promise<boolean>
   resolveSession: (sid?: string, draft?: string, context?: string, dir?: string) => Promise<unknown>
   handleCostAlertResponse: (sid: string, limit: number, response: "continue" | "stop") => Promise<void>
   setMaxCost: (value: unknown) => void
@@ -450,7 +454,7 @@ describe("KiloProvider native tab loading", () => {
   it("keeps host project and execution scope after New Task and a manager project switch", async () => {
     const { scope, state } = scoped()
     const client = createClient({ sessionData: mkSession() })
-    const { provider, internal } = makeProvider(client, {
+    const { provider, internal, sent } = makeProvider(client, {
       nativeSessionScope: scope,
       nativeSessionTab: { sessionID: "s1", restore: false },
       rootDirectory: () => "/b",
@@ -467,6 +471,7 @@ describe("KiloProvider native tab loading", () => {
     await (
       await listener.promise
     )({ type: "clearSession" })
+    expect(sent).toContainEqual({ type: "workspaceDirectoryChanged", directory: "/a/tree" })
     const resolved = await internal.resolveSession(undefined, "new", "local", "/untrusted")
     expect(resolved).toEqual({ sid: "created", dir: "/a/tree" })
     expect(client.created.at(0)?.directory).toBe("/a/tree")
@@ -510,6 +515,11 @@ describe("KiloProvider native tab loading", () => {
     const { scope, state } = scoped()
     const client = createClient()
     const { provider, internal, sent } = makeProvider(client, { nativeSessionScope: scope })
+    let intercepted = 0
+    internal.onBeforeMessage = async (message) => {
+      intercepted++
+      return message
+    }
     const listener = Promise.withResolvers<(message: unknown) => Promise<void>>()
     internal.setupWebviewMessageHandler({
       onDidReceiveMessage: (callback: (message: unknown) => Promise<void>) => {
@@ -522,8 +532,21 @@ describe("KiloProvider native tab loading", () => {
     await receive({ type: "abort", sessionID: "s1" })
     await receive({ type: "sendMessage", text: "no", draftID: "draft", messageID: "bad" })
     await receive({ type: "sendCommand", command: "help", arguments: "topic", draftID: "command", messageID: "cmd" })
+    await receive({ type: "permissionResponse", permissionId: "p", sessionID: "s1", response: "once" })
+    await receive({ type: "questionReject", requestID: "q", sessionID: "s1" })
+    await receive({ type: "deleteMessage", sessionID: "s1", messageID: "m", requestID: "delete" })
     expect(client.aborted).toEqual([])
     expect(client.created).toEqual([])
+    expect(intercepted).toBe(0)
+    expect(sent).toContainEqual({ type: "permissionError", permissionID: "p", reason: "Placement changed" })
+    expect(sent).toContainEqual({ type: "questionError", requestID: "q", reason: "Placement changed" })
+    expect(sent).toContainEqual({
+      type: "deleteMessageResult",
+      sessionID: "s1",
+      messageID: "m",
+      requestID: "delete",
+      success: false,
+    })
     expect(sent).toContainEqual(expect.objectContaining({ type: "error", message: "Placement changed" }))
     expect(sent).toContainEqual({
       type: "sendMessageFailed",
@@ -541,6 +564,29 @@ describe("KiloProvider native tab loading", () => {
       draftID: "command",
       messageID: "cmd",
     })
+    provider.dispose()
+  })
+
+  it.each(["a", "b"])("only cancels the native tab's local retry for its own rejected Stop (%s)", async (projectId) => {
+    const { state, scope } = scoped()
+    const client = createClient()
+    const { internal, provider, sent } = makeProvider(client, { nativeSessionScope: scope })
+    const listener = Promise.withResolvers<(message: unknown) => Promise<void>>()
+    internal.setupWebviewMessageHandler({
+      onDidReceiveMessage: (callback: (message: unknown) => Promise<void>) => {
+        listener.resolve(callback)
+        return { dispose() {} }
+      },
+    })
+    const pending = Promise.withResolvers<{ error?: unknown }>()
+    const run = internal.withRetry(() => pending.promise, "s1", scope.directory)
+    state.valid = false
+    await (await listener.promise)({ type: "abort", sessionID: "s1", projectId })
+    state.valid = true
+    pending.resolve({})
+    expect(await run).toBe(projectId !== scope.projectId)
+    expect(client.aborted).toEqual([])
+    expect(sent).toEqual([expect.objectContaining({ type: "error" })])
     provider.dispose()
   })
 
@@ -582,12 +628,13 @@ describe("KiloProvider native tab loading", () => {
       projectQualifier: () => ({ projectId: "b" }),
     })
     Object.assign(connection, {
-      getPermissionDirectory: () => undefined,
-      getPermissionSession: () => undefined,
+      getPermissionDirectory: () => "/a/tree",
+      getPermissionSession: () => "s1",
       clearPermissionDirectory: () => {},
       isPermissionResponseClaimed: () => false,
       runPermissionResponse: (_id: string, _sid: string, run: () => Promise<unknown>) => run(),
-      getQuestionDirectory: () => undefined,
+      getQuestionDirectory: () => "/a/tree",
+      getQuestionSession: () => "s1",
       clearQuestionDirectory: () => {},
     })
     internal.currentSession = mkSession()
@@ -635,6 +682,38 @@ describe("KiloProvider native tab loading", () => {
     ])
     expect(state.settingsDirectory()).toBe("/a")
     expect(page?.sessions.map((session) => session.id)).toEqual(["s1"])
+    provider.dispose()
+  })
+
+  it("refuses unproven native replies before the interceptor can handle them", async () => {
+    const { scope } = scoped()
+    const { provider, internal, connection, sent } = makeProvider(createClient(), { nativeSessionScope: scope })
+    Object.assign(connection, {
+      getPermissionDirectory: () => undefined,
+      getPermissionSession: () => undefined,
+      getQuestionDirectory: () => "/a/tree",
+      getQuestionSession: () => "another-session",
+    })
+    let intercepted = 0
+    internal.onBeforeMessage = async (message) => {
+      intercepted++
+      return message
+    }
+    const listener = Promise.withResolvers<(message: unknown) => Promise<void>>()
+    internal.setupWebviewMessageHandler({
+      onDidReceiveMessage: (receive: (message: unknown) => Promise<void>) => {
+        listener.resolve(receive)
+        return { dispose() {} }
+      },
+    })
+    const receive = await listener.promise
+    await receive({ type: "permissionResponse", permissionId: "p", sessionID: "s1", response: "once" })
+    await receive({ type: "questionReply", requestID: "q", sessionID: "s1", answers: [["fixture"]] })
+    expect(intercepted).toBe(0)
+    expect(sent).toEqual([
+      { type: "permissionError", permissionID: "p", reason: expect.any(String) },
+      { type: "questionError", requestID: "q", reason: expect.any(String) },
+    ])
     provider.dispose()
   })
 
@@ -850,6 +929,19 @@ describe("KiloProvider.handleAbort", () => {
     ])
     expect(sent.at(-1)).toMatchObject({ type: "sessionStatus", sessionID: "s1", status: "idle" })
     expect(sent).not.toContainEqual({ type: "sessionTurnClosed", sessionID: "s1", reason: "interrupted" })
+  })
+
+  it("does not add a foreign raw-ID status to an ordinary session's stop targets", async () => {
+    const client = createClient()
+    const { provider, internal } = makeProvider(client)
+    provider.setSessionDirectory("s1", "/repo")
+    status(internal, "busy", "/repo")
+    status(internal, "busy", "/other-project")
+    provider.setSessionDirectory("s1", "/repo/worktree")
+
+    await internal.handleAbort("s1", "tree")
+
+    expect(client.aborted.map(({ directory }) => directory)).toEqual(["/repo", "/repo/worktree"])
   })
 
   it("preserves the original owner when the status event lacks a directory", async () => {
@@ -1390,11 +1482,103 @@ describe("KiloProvider sidebar tabs", () => {
 })
 
 describe("KiloProvider revert ordering", () => {
+  it.each(["local", "foreign", "ambiguous", "lost"])("settles a reverted resend against its retry owner (%s)", async (kind) => {
+    await using workspace = await mkdtempDisposable(join(tmpdir(), "dustcode-retry-"))
+    const routes = new ProjectRouteService()
+    const ref = { projectId: "a", sessionId: "s1" }
+    for (const projectId of ["a", "b"]) {
+      const dir = projectId === "a" ? workspace.path : "/b"
+      routes.registerProject(projectId, dir, 1)
+      routes.registerSession({ ...ref, projectId }, dir, 1)
+    }
+    let project = "a"
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const client = createClient({ prompt: async () => {
+      if (client.prompted.length > 1) return {}
+      started.resolve()
+      await release.promise
+      return { error: "busy", response: new Response(null, { status: 503, headers: { "retry-after-ms": "1" } }) }
+    } })
+    const { provider, internal, sent } = makeProvider(client, {
+      routeService: routes, projectQualifier: () => ({ projectId: project }),
+    })
+    internal.gatherEditorContext = async () => ({})
+    const run = internal.handleResubmitMessage({ sessionID: "s1", messageID: "m1", text: "edited", requestID: "r1" })
+    await started.promise
+    // A cached raw status from A is not evidence that B has a running turn.
+    internal.sessionStatusMap.set("s1", "busy")
+    if (kind === "lost") {
+      routes.unregisterSession(ref)
+      routes.registerProject("c", "/c", 1)
+      routes.registerSession({ ...ref, projectId: "c" }, "/c", 1)
+    }
+    if (kind !== "lost") {
+      project = kind === "local" ? "a" : kind === "foreign" ? "b" : "c"
+      await internal.handleAbort("s1")
+      project = "a"
+    }
+    release.resolve()
+    await run
+    expect(client.reverted).toHaveLength(1)
+    const accepted = kind === "foreign" || kind === "ambiguous"
+    expect(client.aborted.map((call) => call.directory)).toEqual(
+      kind === "local" ? [workspace.path, workspace.path] : kind === "foreign" ? [workspace.path, "/b"] : [workspace.path],
+    )
+    expect(client.prompted.map((p) => p.directory)).toEqual(accepted ? [workspace.path, workspace.path] : [workspace.path])
+    if (accepted) expect(sent).not.toContainEqual(expect.objectContaining({ type: "sessionStatus", status: "idle" }))
+    expect(sent.filter((msg) => (msg as { type: string }).type === "resubmitMessageResult")).toEqual([
+      expect.objectContaining({ requestID: "r1", success: accepted }),
+    ])
+    if (accepted) expect(sent).not.toContainEqual(expect.objectContaining({ type: "sessionStatus", status: "idle" }))
+    provider.dispose()
+  })
+
+  it("does not retarget a queued qualified resubmit when the other project is now unique", async () => {
+    const routes = new ProjectRouteService()
+    const ref = { projectId: "a", sessionId: "s1" }
+    routes.registerProject("a", "/a", 1)
+    routes.registerProject("b", "/b", 1)
+    routes.registerSession(ref, "/a", 1)
+    routes.registerSession({ ...ref, projectId: "b" }, "/b", 1)
+    const client = createClient()
+    const lookup = spyOn(client.session, "message")
+    const { provider, internal, connection, sent } = makeProvider(client, {
+      routeService: routes,
+      projectQualifier: () => ({ projectId: "a" }),
+    })
+    const prepare = spyOn(connection, "prepareTools")
+    const gate = Promise.withResolvers<void>()
+    internal.checkpoint("s1", () => gate.promise)
+    const run = internal.handleResubmitMessage({ sessionID: "s1", messageID: "m1", text: "edit", requestID: "edit" })
+    routes.unregisterSession(ref)
+    gate.resolve()
+    await run
+    expect(lookup).not.toHaveBeenCalled()
+    expect(prepare).not.toHaveBeenCalled()
+    expect(client.aborted).toEqual([])
+    expect(client.reverted).toEqual([])
+    expect(client.prompted).toEqual([])
+    expect(sent).toEqual([
+      {
+        type: "resubmitMessageResult",
+        sessionID: "s1",
+        messageID: "m1",
+        requestID: "edit",
+        success: false,
+        error: expect.any(String),
+      },
+    ])
+    provider.dispose()
+  })
+
   it("holds the shared session barrier through edited prompt admission across panels", async () => {
+    await using workspace = await mkdtempDisposable(join(tmpdir(), "dustcode-resubmit-"))
     const preparing = Promise.withResolvers<void>()
     const ready = Promise.withResolvers<void>()
     const client = createClient()
     const { provider, internal, connection } = makeProvider(client)
+    provider.setSessionDirectory("s1", workspace.path)
     internal.currentSession = mkSession()
     internal.gatherEditorContext = async () => {
       ready.resolve()
@@ -1402,6 +1586,7 @@ describe("KiloProvider revert ordering", () => {
       return {}
     }
     const other = new KiloProvider({} as never, connection as never)
+    other.setSessionDirectory("s1", workspace.path)
     const peer = other as unknown as ProviderInternals
     peer.currentSession = mkSession()
     peer.gatherEditorContext = async () => ({})
@@ -1425,7 +1610,31 @@ describe("KiloProvider revert ordering", () => {
     other.dispose()
   })
 
+  it("honors Stop while the reverted prompt is still preparing tools", async () => {
+    await using workspace = await mkdtempDisposable(join(tmpdir(), "dustcode-retry-"))
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const client = createClient()
+    const { provider, internal, sent, connection } = makeProvider(client)
+    provider.setSessionDirectory("s1", workspace.path)
+    internal.gatherEditorContext = async () => ({})
+    connection.prepareTools = async () => {
+      started.resolve()
+      await release.promise
+    }
+    const run = internal.handleResubmitMessage({ sessionID: "s1", messageID: "m1", text: "edited", requestID: "r" })
+    await started.promise
+    await internal.handleAbort("s1")
+    release.resolve()
+    await run
+    expect(client.reverted).toHaveLength(1)
+    expect(client.prompted).toEqual([])
+    expect(sent).toContainEqual(expect.objectContaining({ type: "resubmitMessageResult", requestID: "r", success: false }))
+    provider.dispose()
+  })
+
   it("does not retry an edited prompt acknowledged by SSE before an HTTP error", async () => {
+    await using workspace = await mkdtempDisposable(join(tmpdir(), "dustcode-resubmit-"))
     const client = createClient({
       prompt: async (params) => {
         internal.handleEvent(
@@ -1436,12 +1645,13 @@ describe("KiloProvider revert ordering", () => {
               info: { id: params.messageID, sessionID: "s1", role: "user", time: { created: 1 } },
             },
           },
-          "/repo",
+          workspace.path,
         )
         return { error: new Error("gateway timeout"), response: new Response(null, { status: 504 }) }
       },
     })
     const { provider, internal, sent } = makeProvider(client)
+    provider.setSessionDirectory("s1", workspace.path)
     internal.currentSession = mkSession()
     internal.gatherEditorContext = async () => ({})
     await internal.handleResubmitMessage({ sessionID: "s1", messageID: "historical", text: "edited", requestID: "r1" })
@@ -1784,6 +1994,11 @@ describe("KiloProvider.handleLoadMessages / focus mode freshness", () => {
   )
 
   it("recovers the session Git directory from loaded tool history", async () => {
+    await using workspace = await mkdtempDisposable(join(tmpdir(), "dustcode-history-"))
+    const root = await realpath(workspace.path)
+    const src = join(root, "frontend", "src")
+    await mkdir(src, { recursive: true })
+    const file = join(src, "app.ts")
     const client = createClient({
       messagesData: [
         {
@@ -1794,26 +2009,26 @@ describe("KiloProvider.handleLoadMessages / focus mode freshness", () => {
               tool: "edit",
               state: {
                 status: "completed",
-                input: { filePath: "/repo/frontend/src/app.ts" },
-                metadata: { filediff: { file: "/repo/frontend/src/app.ts" } },
+                input: { filePath: file },
+                metadata: { filediff: { file } },
               },
             },
           ],
         },
       ],
     })
-    const { internal } = makeProvider(client)
+    const { internal } = makeProvider(client, { rootDirectory: () => root })
+    const recovery = spyOn(internal, "recoverSessionGitStatus")
     const calls: Array<{ directory?: string; sessionID?: string }> = []
-    const recovered = defer<void>()
     internal.refreshGitStatus = async (directory, sessionID) => {
       calls.push({ directory, sessionID })
-      if (directory === "/repo/frontend/src") recovered.resolve()
     }
 
     await internal.handleLoadMessages("s1")
-    await recovered.promise
+    expect(recovery).toHaveBeenCalledTimes(1)
+    await recovery.mock.results.at(0)?.value
 
-    expect(calls).toContainEqual({ directory: "/repo/frontend/src", sessionID: "s1" })
+    expect(calls).toContainEqual({ directory: src, sessionID: "s1" })
   })
 
   it("stops background processes for the previous session when switching sessions", async () => {
@@ -1972,6 +2187,65 @@ describe("KiloProvider.handleLoadMessages / focus mode freshness", () => {
 })
 
 describe("KiloProvider.handleDeleteSession / background processes", () => {
+  it.each(["route", "client", "after delete"])("refuses stale deletion or pruning: %s", async (kind) => {
+    const client = createClient()
+    const routes = new ProjectRouteService()
+    const ref = { projectId: "a", sessionId: "s1" }
+    routes.registerProject("a", "/a", 1)
+    routes.registerSession(ref, "/a", 1)
+    const { provider, connection, internal, sent } = makeProvider(client, { routeService: routes })
+    const prune = spyOn(connection, "pruneSession")
+    const replacement = createClient()
+    const stop = spyOn(client.backgroundProcess, "stopSession").mockImplementation(async () => {
+      if (kind === "route") routes.unregisterSession(ref)
+      if (kind === "client") connection.getClient = () => replacement
+      return { data: {} }
+    })
+    if (kind === "after delete") spyOn(client.session, "delete").mockImplementation(async (params) => {
+      client.deleted.push(params)
+      routes.unregisterSession(ref)
+      return { data: {} }
+    })
+    await internal.handleDeleteSession("s1")
+    expect(stop).toHaveBeenCalledWith({ sessionID: "s1", directory: "/a" })
+    expect(client.deleted).toEqual(kind === "after delete" ? [{ sessionID: "s1", directory: "/a" }] : [])
+    expect(replacement.deleted).toEqual([])
+    expect(prune).not.toHaveBeenCalled()
+    expect(sent).toEqual([expect.objectContaining({ type: "error" })])
+    provider.dispose()
+  })
+
+  it.each([
+    { roots: [], directory: undefined },
+    { roots: ["/a", "/b"], directory: undefined },
+    { roots: ["/only"], directory: "/only" },
+    { roots: ["/a", "/b"], directory: "/bound", bound: true },
+  ])("requires a single ordinary workspace binding: %j", async ({ roots, directory, bound }) => {
+    const folders = vscode.workspace.workspaceFolders
+    Object.assign(vscode.workspace, { workspaceFolders: roots.map((fsPath) => ({ uri: { fsPath } })) })
+    try {
+      const retries: string[] = []
+      const client = Object.assign(createClient(), { kilocode: { retrySession: async ({ directory }: { directory: string }) => {
+        retries.push(directory)
+        return { data: true }
+      } } })
+      const { provider, internal, sent } = makeProvider(client, bound ? { rootDirectory: () => directory } : {})
+      await internal.handleRetrySession({ sessionID: "unknown", requestID: "r", attempt: 1, next: 1 })
+      await internal.handleDeleteSession("unknown")
+      const calls = directory ? [{ sessionID: "unknown", directory }] : []
+      expect(retries).toEqual(directory ? [directory] : [])
+      expect(client.stopped).toEqual(calls)
+      expect(client.deleted).toEqual(calls)
+      expect(sent).toEqual([
+        expect.objectContaining({ type: "sessionRetryResult", accepted: !!directory }),
+        expect.objectContaining({ type: directory ? "sessionDeleted" : "error" }),
+      ])
+      provider.dispose()
+    } finally {
+      Object.assign(vscode.workspace, { workspaceFolders: folders })
+    }
+  })
+
   it("stops session background processes in the session directory before deletion", async () => {
     const client = createClient()
     const { internal } = makeProvider(client)

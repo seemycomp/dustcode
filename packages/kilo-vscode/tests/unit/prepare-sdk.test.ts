@@ -79,7 +79,7 @@ test("SDK validates every compiled/generated file, source and toolchain inputs; 
   } finally {
     await rm(root, { recursive: true, force: true })
   }
-}, 30000)
+}, 90_000) // Multiple real builds and Git subprocesses per cache invalidation.
 
 test("fingerprinting covers staged, unstaged, untracked and deleted files but excludes build output", async () => {
   const { root, put } = await fixture()

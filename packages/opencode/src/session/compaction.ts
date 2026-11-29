@@ -20,10 +20,12 @@ import { isOverflow as overflow, usable } from "./overflow"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 // kilocode_change start
 import { KiloSessionPromptQueue } from "@/kilocode/session/prompt-queue"
+import { KiloSessionMessageOrder } from "@/kilocode/session/message-order"
 import { KiloCompactionPayloadRecovery } from "@/kilocode/session/compaction-payload-recovery"
 import { KiloCompactionChunks } from "@/kilocode/session/compaction-chunks"
 import { SessionExport } from "@/kilocode/session-export"
 import { KiloSession } from "@/kilocode/session"
+import { KiloSessionPrompt } from "@/kilocode/session/prompt"
 // kilocode_change end
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -120,8 +122,7 @@ function completedCompactions(messages: SessionV1.WithParts[]) {
   }
 
   return messages.flatMap((msg, assistantIndex): CompletedCompaction[] => {
-    if (msg.info.role !== "assistant") return []
-    if (!msg.info.summary || !msg.info.finish || msg.info.error) return []
+    if (!KiloSessionMessageOrder.completedSummary(msg.info)) return [] // kilocode_change
     const userIndex = users.get(msg.info.parentID)
     if (userIndex === undefined) return []
     return [{ userIndex, assistantIndex, summary: summaryText(msg) }]
@@ -330,12 +331,19 @@ const layer = Layer.effect(
       loop: for (let msgIndex = msgs.length - 1; msgIndex >= 0; msgIndex--) {
         const msg = msgs[msgIndex]
         if (msg.info.role === "user") turns++
+        const summary = KiloSessionMessageOrder.completedSummary(msg.info)
         if (msg.info.role === "assistant") {
-          if (msg.info.summary) recent = false
-          if (msg.info.time.completed && msg.info.finish && msg.info.finish !== "error" && !msg.info.error) steps++
+          if (summary) recent = false
+          if (
+            msg.info.time.completed &&
+            msg.info.finish &&
+            msg.info.finish !== "error" &&
+            !msg.info.error &&
+            (!msg.info.summary || summary)
+          ) steps++
         }
         if (turns < 2 && (!recent || steps <= 2)) continue
-        if (msg.info.role === "assistant" && msg.info.summary) break loop
+        if (summary) break loop
         for (let partIndex = msg.parts.length - 1; partIndex >= 0; partIndex--) {
           const part = msg.parts[partIndex]
           if (part.type !== "tool") continue
@@ -522,13 +530,17 @@ const layer = Layer.effect(
             prompt: render,
             messages: msgs,
             serialize,
-            recovery: selected.head,
             updateMessage: session.updateMessage,
-            updatePart: session.updatePart,
           }).pipe(Effect.provideService(Database.Service, database)) // kilocode_change
 
-      let fallback = KiloCompactionChunks.eligible({
+      const outcome = yield* KiloCompactionChunks.recover({
         result,
+        message: processor.message,
+        session,
+        error: processor.compactError?.(),
+      }).pipe(Effect.provideService(Database.Service, database))
+      let fallback = KiloCompactionChunks.eligible({
+        result: outcome,
         error: processor.message.error ?? processor.compactError?.(),
       })
         ? yield* KiloCompactionChunks.process({
@@ -546,7 +558,7 @@ const layer = Layer.effect(
             updateMessage: session.updateMessage,
             updatePart: session.updatePart,
           }).pipe(Effect.provideService(Database.Service, database)) // kilocode_change
-        : result
+        : outcome
       if (fallback === "compact") {
         // kilocode_change end
         processor.message.error = new SessionV1.ContextOverflowError({
@@ -709,24 +721,21 @@ const layer = Layer.effect(
 
       // kilocode_change start - compaction already invalidates cache, so collapse stale tool outputs too
       if (processor.message.error) {
-        // The empty-summary copy is written only for the empty-summary failure:
-        // a retryable failure with no rendered part is dropped by clients, so
-        // surface it as a real text part before stopping. Other provider
-        // failures must keep their own error.
+        // A retryable failure without a visible part can be hidden by clients.
         const error = processor.message.error
         const produced = yield* MessageV2.parts(msg.id).pipe(Effect.provideService(Database.Service, database))
         const visible = produced.some((part) => part.type === "text" && part.text.trim().length > 0)
-        const empty = error.name === "APIError" && error.data.message === KiloCompactionChunks.EMPTY_SUMMARY
-        if (empty && !visible) {
+        const incomplete = KiloCompactionChunks.incomplete(error)
+        if (incomplete && !visible) {
           yield* session.updatePart({
             id: PartID.ascending(),
             messageID: msg.id,
             sessionID: input.sessionID,
             type: "text",
-            text: KiloCompactionChunks.EMPTY_SUMMARY,
+            text: incomplete,
           })
         }
-        if (empty) {
+        if (incomplete) {
           yield* Effect.logError("compaction failed", { "session.id": input.sessionID, error })
           yield* events.publish(Session.Event.Error, { sessionID: input.sessionID, error })
         }
@@ -829,7 +838,13 @@ const layer = Layer.effect(
     return Service.of({
       isOverflow,
       prune,
-      process: (input) => processCompaction(input).pipe(Effect.orDie), // kilocode_change
+      // kilocode_change start - settle the specific task even if Stop precedes processor setup
+      process: (input) =>
+        processCompaction(input).pipe(
+          Effect.onInterrupt(() => KiloSessionPrompt.settleCompaction({ sessions: session, ...input })),
+          Effect.orDie,
+        ),
+      // kilocode_change end
       create,
     })
   }),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test"
+import path from "node:path"
 import type { Event, Session } from "@kilocode/sdk/v2/client"
 
 // vscode mock is provided by the shared preload (tests/setup/vscode-mock.ts)
@@ -207,6 +208,7 @@ describe("KiloProvider follow-up sessions", () => {
     if (scope !== "collision") {
       expect(sent).toContainEqual(expect.objectContaining({ type: "sessionStatus", sessionID: child, status: "retry" }))
     }
+    const before = sent.length
     service.emit(event, "/repo/project-a")
 
     if (scope === "collision") {
@@ -219,9 +221,20 @@ describe("KiloProvider follow-up sessions", () => {
     }
 
     if (status === "deleted") {
+      // A cached directory or synced-child marker admits activity, not deletion.
+      if (scope === "directory" || scope === "synced child") {
+        expect(sent).toHaveLength(before)
+        expect(internal.trackedSessionIds.has(child)).toBe(true)
+        expect(internal.sessionDirectories.get(child)).toBe("/repo/project-a")
+        expect(internal.sessionStatusMap.get(child)).toBe("retry")
+        if (scope === "synced child") expect(internal.syncedChildSessions.has(child)).toBe(true)
+        return
+      }
       expect(internal.trackedSessionIds.has(child)).toBe(false)
       expect(internal.sessionDirectories.has(child)).toBe(false)
-      expect(sent).toContainEqual({ type: "sessionDeleted", sessionID: child })
+      expect(sent.slice(before)).toEqual([
+        { type: "sessionDeleted", sessionID: child, projectId: scope === "collision" ? root : "/repo/project-a" },
+      ])
       return
     }
     expect(internal.sessionStatusMap.get(child)).toBe(status)
@@ -239,8 +252,15 @@ describe("KiloProvider follow-up sessions", () => {
   })
 
   it("forwards every activity event of an inactive-project session", async () => {
-    const base = connection()
-    const service = { ...base, resolveEventSessionId: (event: Event) => resolveEventSessionId(event, () => undefined) }
+    const dir = "/repo/project-a"
+    const sid = "ses-background"
+    const service = {
+      ...connection(),
+      resolveEventSessionId: (event: Event) => resolveEventSessionId(event, () => undefined),
+      getPermissionDirectory: (id: string) => (id === "per-1" ? dir : undefined),
+      getPermissionSession: (id: string) => (id === "per-1" ? sid : undefined),
+      isPermissionResponseClaimed: () => false,
+    }
     const routes = new ProjectRouteService()
     const provider = new KiloProvider({} as never, service as never, undefined, {
       rootDirectory: () => "/repo/project-b",
@@ -268,8 +288,6 @@ describe("KiloProvider follow-up sessions", () => {
     internal.startStatsPolling = () => {}
     await internal.initializeConnection()
 
-    const dir = "/repo/project-a"
-    const sid = "ses-background"
     routes.registerProject(dir, dir, 1)
     routes.registerSession({ projectId: dir, sessionId: sid }, dir, 1)
     internal.sessionDirectories.set(sid, dir)
@@ -392,17 +410,20 @@ describe("KiloProvider follow-up sessions", () => {
   })
 
   it("refreshes Git from the file path in a completed edit tool part", async () => {
+    const root = path.resolve("/workspace")
+    const src = path.join(root, "frontend", "src")
     const service = connection()
     const provider = new KiloProvider({} as never, service as never, undefined, {
-      rootDirectory: () => "/workspace",
+      rootDirectory: () => root,
       projectQualifier: () => ({ projectId: "workspace" }),
     })
     const internal = provider as unknown as Internals
     const dirs: string[] = []
     const refreshed = Promise.withResolvers<void>()
     const sessionID = "ses-edit"
-    internal.currentSession = info({ id: sessionID, projectID: "backend-workspace", directory: "/workspace" })
+    internal.currentSession = info({ id: sessionID, projectID: "backend-workspace", directory: root })
     internal.trackedSessionIds.add(sessionID)
+    internal.resolveGitRoot = async () => undefined
     internal.refreshGitStatus = async (directory) => {
       if (directory) dirs.push(directory)
       refreshed.resolve()
@@ -418,16 +439,16 @@ describe("KiloProvider follow-up sessions", () => {
             tool: "edit",
             state: {
               status: "completed",
-              metadata: { filediff: { file: "/workspace/frontend/src/app.ts" } },
+              metadata: { filediff: { file: path.join(src, "app.ts") } },
             },
           },
         },
       } as Event,
-      "/workspace",
+      root,
     )
 
     await refreshed.promise
-    expect(dirs).toEqual(["/workspace/frontend/src"])
+    expect(dirs).toEqual([src])
   })
 
   it("starts standalone stats polling and skips it for embedded providers", async () => {

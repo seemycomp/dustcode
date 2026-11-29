@@ -26,6 +26,8 @@ type Internals = {
   cachedConfigMessage: unknown
   cachedProvidersMessage: unknown
   providersRefresh: Promise<void> | null
+  setProjectDirectory(directory: string): void
+  storedProviderKeys: Record<string, unknown>
   catalogRetry: ReturnType<typeof createCatalogRetry>
   authCtx: AuthContext
   fetchAndSendProviders(): Promise<void>
@@ -71,6 +73,22 @@ function setup(list: () => Promise<ReturnType<typeof catalog>>, org: () => strin
 }
 
 describe("KiloProvider catalog refresh", () => {
+  it("clears retained rows and host keys rather than replaying another project offline", async () => {
+    const { internal, messages } = setup(
+      async () => catalog("a"),
+      () => "a",
+    )
+    await internal.fetchAndSendProviders()
+    internal.storedProviderKeys = { external: { key: "fixture-only", baseURL: "https://fixture.invalid" } }
+    Object.defineProperty(internal, "client", { value: null })
+    internal.setProjectDirectory("/b")
+    await internal.fetchAndSendProviders()
+    expect(internal.cachedProvidersMessage).toBeNull()
+    expect(internal.storedProviderKeys).toEqual({})
+    expect(messages.filter((msg) => msg.type === "providersLoaded")).toHaveLength(1)
+    expect(messages.at(-1)?.type).toBe("providersLoadFailed")
+  })
+
   it("invalidates cached Kilo data before another account refresh", async () => {
     const { internal, messages } = setup(
       async () => catalog("org"),
@@ -259,7 +277,7 @@ describe("KiloProvider catalog refresh", () => {
     fail = true
     await internal.fetchAndSendProviders()
 
-    expect(messages.at(-1)).toEqual({ type: "providersLoading" })
+    expect(messages.slice(-2)).toMatchObject([{ type: "providersLoading" }, { type: "providersLoadFailed" }])
     expect(messages.filter((message) => message.type === "providersLoaded")).toHaveLength(1)
     expect(internal.cachedProvidersMessage).toBeNull()
   })

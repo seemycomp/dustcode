@@ -1065,7 +1065,7 @@ export const NewWorktreeDialog: Component<{
                   />
                 </div>
               </div>
-              <div class="prompt-input-hint">
+              <div class="prompt-input-hint am-nv-prompt-hint">
                 <PromptSelectors
                   agent={
                     <Show when={session.agents().length > 1}>

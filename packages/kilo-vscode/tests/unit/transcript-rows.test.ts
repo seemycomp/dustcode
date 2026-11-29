@@ -41,23 +41,42 @@ describe("transcriptRows", () => {
       { size: 2, live: new Set(["u1"]) },
       initial,
     )
-    expect(initial).toHaveLength(1)
+    expect(initial).toMatchObject([{ compaction: "running" }])
     expect(streamed).toHaveLength(1)
-    expect(streamed[0]).toMatchObject({ key: initial[0]!.key, type: "assistant", compaction: true, parts: content })
+    expect(streamed[0]).toMatchObject({
+      key: initial[0]!.key,
+      type: "assistant",
+      compaction: "running",
+      parts: content,
+    })
+    const summary = { ...msg, finish: "stop", time: { created: 1, completed: 20 } }
+    const continuing = transcriptRows(
+      messageTurns([user("u1"), summary, assistant("a2", "u1")]),
+      lookup({ u1: [marker], a1: content, a2: [part("resumed", "a2")] }),
+      { live: new Set(["u1"]) },
+      streamed,
+    )
+    expect(continuing[0]).toMatchObject({ key: initial[0]!.key, compaction: "completed", live: true })
     const complete = transcriptRows(
-      messageTurns([
-        user("u1"),
-        { ...msg, finish: "stop", time: { created: 1, completed: 20 } },
-        assistant("a2", "u1"),
-      ]),
+      messageTurns([user("u1"), summary, assistant("a2", "u1")]),
       lookup({ u1: [marker], a1: content, a2: [part("resumed", "a2")] }),
     )
-    expect(complete[0]).toMatchObject({ key: initial[0]!.key, compaction: true })
+    expect(complete[0]).toMatchObject({ key: initial[0]!.key, compaction: "completed", live: false })
     expect(complete.filter((row) => row.type === "assistant" && row.message.id === "a2")).toHaveLength(1)
-    expect(complete.find((row) => row.type === "assistant" && row.message.id === "a2")).not.toHaveProperty(
-      "compaction",
-      true,
-    )
+    expect(complete.find((row) => row.type === "assistant" && row.message.id === "a2")).not.toHaveProperty("compaction")
+  })
+
+  it.each([
+    { opts: { finish: "stop" }, status: "running", live: true },
+    { opts: { finish: "stop" }, status: "unconfirmed", live: false },
+    { opts: { finish: "length", time: { created: 1, completed: 2 } }, status: "failed", live: false },
+    { opts: { error: { name: "ProviderError" } }, status: "failed", live: false },
+    { opts: { error: { name: "MessageAbortedError" } }, status: "interrupted", live: false },
+  ])("reports $status for the compaction summary", ({ opts, status, live }) => {
+    const marker: Part = { id: "compact", messageID: "u1", type: "compaction", auto: false }
+    const turns = messageTurns([user("u1"), assistant("a1", "u1", { summary: true, ...opts })])
+    const rows = transcriptRows(turns, lookup({ u1: [marker] }), { live: new Set(live ? ["u1"] : []) })
+    expect(rows[0]).toMatchObject({ compaction: status })
   })
 
   it("keeps trailing tools inside work and all final text outside, across messages and chunks", () => {
@@ -345,7 +364,7 @@ describe("transcriptRows", () => {
       for (const parts of cases) {
         const rows = transcriptRows(messageTurns([user("u1")]), lookup({ u1: parts }), opts)
         if (parts.some((part) => part.type === "compaction")) {
-          expect(rows).toMatchObject([{ type: "assistant", compaction: true }])
+          expect(rows).toMatchObject([{ type: "assistant", compaction: opts.live ? "running" : "unconfirmed" }])
         } else {
           expect(rows).toEqual([])
         }

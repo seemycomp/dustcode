@@ -160,12 +160,24 @@ it("keeps streaming compaction content inside the chat lane and a bounded scroll
       }))
       expect(bounds.scroll).toBeGreaterThan(bounds.height)
       expect(bounds.content).toBeLessThanOrEqual(bounds.width)
-      await output.evaluate((node) => {
-        node.scrollTop = 100
-      })
-      expect(await output.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
       await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixtureCompaction")))
       await check(output).toContainText("Additional summary detail.", { timeout: 10000 })
+      const distance = () => output.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)
+      await check.poll(distance).toBeLessThan(2)
+
+      await output.hover()
+      await page.mouse.wheel(0, -200)
+      await check.poll(distance).toBeGreaterThan(100)
+      const paused = await output.evaluate((node) => node.scrollTop)
+      const height = await output.evaluate((node) => node.scrollHeight)
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixtureCompaction")))
+      await check.poll(() => output.evaluate((node) => node.scrollHeight)).toBeGreaterThan(height)
+      const top = await output.evaluate(async (node) => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+        return node.scrollTop
+      })
+      expect(top).toBe(paused)
+
       expect((await output.boundingBox())!.height).toBeLessThanOrEqual(200)
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       const trigger = card.locator('[data-slot="collapsible-trigger"]')

@@ -97,7 +97,7 @@ import { revealManagedSession } from "./reveal-session"
 import { resolveWorktreeFile } from "./worktree-file-path"
 import type { AgentManagerOutMessage, AgentManagerInMessage } from "./types"
 import type { Host, PanelContext, OutputHandle, Disposable } from "./host"
-import { focusPanelPrompt, revealPanel } from "./focus-panel"
+import { focusPanelPrompt, revealPanel, waitForPanel } from "./focus-panel"
 import { formatLog } from "./log-format"
 import { HealthScheduler, applyPresence, healthPayload, needsReconcile, staleForState } from "./worktree-health"
 import { broken, type WorktreeHealthReport } from "./worktree-reconcile"
@@ -1670,26 +1670,12 @@ export class AgentManagerProvider implements Disposable {
     return this.panel?.active === true
   }
 
-  private async waitForPanel(panel: PanelContext, promise: Promise<void>): Promise<boolean> {
-    const done = promise.then(() => true)
-    let sub: Disposable | undefined
-    const disposed = new Promise<false>((resolve) => {
-      sub = panel.onDidDispose(() => {
-        sub?.dispose()
-        resolve(false)
-      })
-    })
-    void done.finally(() => sub?.dispose())
-    const ok = await Promise.race([done, disposed])
-    return ok && this.panel === panel
-  }
-
   private waitForPanelReady(panel: PanelContext): Promise<boolean> {
-    return this.waitForPanel(panel, panel.waitForReady())
+    return waitForPanel(panel, () => panel.waitForReady(), () => this.panel === panel)
   }
 
   private waitForPanelActive(panel: PanelContext): Promise<boolean> {
-    return this.waitForPanel(panel, panel.waitForActive())
+    return waitForPanel(panel, () => panel.waitForActive(), () => this.panel === panel)
   }
 
   /** Wait for the current panel's webview to be ready before posting to it. False if there is no panel or it closed while waiting. */
@@ -1730,9 +1716,9 @@ export class AgentManagerProvider implements Disposable {
     }
   }
 
-  /** Expose worktree session→directory mappings for the auto-approve toggle. */
-  public getSessionDirectories(): ReadonlyMap<string, string> {
-    return this.panel?.sessions.getSessionDirectories() ?? new Map()
+  /** Include inactive project roots in the global auto-approval sweep. */
+  public directories(): string[] {
+    return this.contexts.directories()
   }
 
   /**
@@ -1742,7 +1728,7 @@ export class AgentManagerProvider implements Disposable {
    */
   public revealSession(sessionId: string): Promise<boolean> {
     return revealManagedSession(sessionId, this.contexts, {
-      directories: () => this.getSessionDirectories(),
+      directories: () => this.panel?.sessions.getSessionDirectories() ?? new Map(),
       activate: (ctx) => this.activateProject(ctx),
       projects: () => this.pushProjects(),
       open: () => this.openPanel(),

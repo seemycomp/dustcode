@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, mock } from "bun:test"
+import { describe, expect, it, mock } from "bun:test"
 import * as fs from "node:fs/promises"
 import * as os from "node:os"
 import * as path from "node:path"
 import { simpleGit } from "simple-git"
+import { binary } from "../fixtures/git"
 import {
   abortSession,
   continueInWorktree,
@@ -16,31 +17,37 @@ import type { Session } from "@kilocode/sdk/v2/client"
 
 const noop = () => {}
 const log = noop as (...args: unknown[]) => void
-const dirs: string[] = []
+const timeout = process.platform === "win32" ? 90_000 : 5_000
 
-afterEach(async () => {
-  await Promise.all(dirs.splice(0, dirs.length).map((dir) => fs.rm(dir, { recursive: true, force: true })))
-})
+function fixture(baseDir: string) {
+  return simpleGit({ baseDir, binary, unsafe: { allowUnsafeCustomBinary: binary !== "git" } })
+}
 
-async function repo(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "continue-worktree-"))
-  dirs.push(dir)
-  const git = simpleGit(dir)
-  await git.init(["--initial-branch=main"])
-  await git.addConfig("user.email", "test@test.com")
-  await git.addConfig("user.name", "Test")
-  await fs.writeFile(path.join(dir, "state.txt"), "base\n")
-  await git.add("state.txt")
-  await git.commit("initial")
-  return dir
+function integration(name: string, run: (root: string) => Promise<void>) {
+  it(name, async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "continue-worktree-"))
+    try {
+      const root = path.join(dir, "repo")
+      await fs.mkdir(root)
+      const git = fixture(root)
+      await git.init(["--initial-branch=main"])
+      await git.addConfig("core.autocrlf", "false")
+      await git.addConfig("user.email", "test@test.com")
+      await git.addConfig("user.name", "Test")
+      await fs.writeFile(path.join(root, "state.txt"), "base\n")
+      await git.add("state.txt")
+      await git.commit("initial")
+      await run(root)
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  }, timeout)
 }
 
 async function addOrigin(root: string): Promise<void> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "continue-worktree-origin-"))
-  dirs.push(dir)
-  const remote = path.join(dir, "origin.git")
-  await simpleGit().clone(root, remote, ["--bare"])
-  const git = simpleGit(root)
+  const remote = path.join(path.dirname(root), "origin.git")
+  const git = fixture(root)
+  await git.clone(root, remote, ["--bare"])
   await git.addRemote("origin", remote)
   await git.fetch("origin")
 }
@@ -196,22 +203,22 @@ describe("continue-in-worktree steps", () => {
 })
 
 describe("continueInWorktree", () => {
-  it("starts from the captured local commit instead of the remote branch", async () => {
-    const root = await repo()
+  integration("starts from the captured local commit instead of the remote branch", async (root) => {
     await addOrigin(root)
-    const git = simpleGit(root)
+    const git = fixture(root)
     await fs.writeFile(path.join(root, "state.txt"), "local commit\n")
     await git.add("state.txt")
     await git.commit("local commit")
     const head = await git.revparse(["HEAD"])
     await fs.writeFile(path.join(root, "state.txt"), "local dirty\n")
 
-    const manager = new WorktreeManager(root, noop)
+    const manager = new WorktreeManager(root, noop, undefined, binary)
     const api = client()
     const progress: Array<{ status: string; error?: string }> = []
     let created: CreateWorktreeResult | undefined
     const c = ctx({
       root,
+      binary,
       getClient: () => api,
       createWorktreeOnDisk: async (opts) => {
         const value = await manager.createWorktree(opts)
@@ -225,15 +232,14 @@ describe("continueInWorktree", () => {
     expect(progress.at(-1)?.status).toBe("done")
     expect(created).toBeDefined()
     expect(await fs.readFile(path.join(created!.path, "state.txt"), "utf8")).toBe("local dirty\n")
-    expect(await simpleGit(created!.path).revparse(["HEAD"])).toBe(head)
+    expect(await fixture(created!.path).revparse(["HEAD"])).toBe(head)
   })
 
-  it("rolls back the created worktree when Git transfer fails", async () => {
-    const root = await repo()
-    const git = simpleGit(root)
+  integration("rolls back the created worktree when Git transfer fails", async (root) => {
+    const git = fixture(root)
     await fs.writeFile(path.join(root, "state.txt"), "local dirty\n")
 
-    const manager = new WorktreeManager(root, noop)
+    const manager = new WorktreeManager(root, noop, undefined, binary)
     const setup = mock(async () => {})
     const cleanup = mock(async () => {
       if (created) await manager.removeWorktree(created.path, created.branch)
@@ -243,11 +249,12 @@ describe("continueInWorktree", () => {
     let created: CreateWorktreeResult | undefined
     const c = ctx({
       root,
+      binary,
       getClient: () => client(),
       createWorktreeOnDisk: async (opts) => {
         const value = await manager.createWorktree(opts)
         created = value
-        const target = simpleGit(value.path)
+        const target = fixture(value.path)
         await fs.writeFile(path.join(value.path, "state.txt"), "conflict\n")
         await target.add("state.txt")
         await target.commit("conflict")

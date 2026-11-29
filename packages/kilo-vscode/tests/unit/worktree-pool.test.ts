@@ -1,56 +1,64 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import os from "node:os"
 import path from "node:path"
 import fs from "node:fs/promises"
 import { existsSync, readFileSync } from "node:fs"
-import { simpleGit } from "simple-git"
+import { simpleGit as client } from "simple-git"
 import { WorktreeManager } from "../../src/agent-manager/WorktreeManager"
+import { binary, timeout } from "../fixtures/git"
+import { git, repository } from "../fixtures/worktree-repo"
+
+const seed = repository()
+const simpleGit = (cwd: string) => client(cwd, { binary, unsafe: { allowUnsafeCustomBinary: binary !== "git" } })
+// A claim can include two real warm-ups plus a checkout, not just one Git probe.
+const it = (name: string, run: () => Promise<void>) => test(name, run, process.platform === "win32" ? 60_000 : 5_000)
+const warm = process.platform === "win32" ? timeout : 10_000
+// A background `git status` holds the slot's cwd open. Bun 1.4 returns EBUSY even with rm's maxRetries.
+async function remove(dir: string) {
+  const deadline = Date.now() + 5_000
+  for (;;) {
+    try {
+      return await fs.rm(dir, { recursive: true, force: true })
+    } catch (error) {
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EBUSY" || Date.now() >= deadline)
+        throw error
+      await Bun.sleep(50)
+    }
+  }
+}
 
 const tempDirs: string[] = []
 // Pool home for the current test. Slots never live inside the test repository.
 let home = ""
+let lifetime: AbortController
 
 beforeEach(async () => {
+  lifetime = new AbortController()
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "kilo-pool-home-")))
   tempDirs.push(dir)
   home = path.join(dir, "worktree-pool")
 })
 
 afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0, tempDirs.length).map(async (dir) => {
-      await fs.rm(dir, { recursive: true, force: true })
-    }),
-  )
-})
-
-function gitExec(args: string[]) {
-  const res = Bun.spawnSync(args, { stdout: "ignore", stderr: "pipe" })
-  if (res.exitCode !== 0) {
-    const err = Buffer.from(res.stderr).toString("utf8")
-    throw new Error(`git command failed (${args.join(" ")}): ${err}`)
-  }
-}
+  lifetime.abort()
+  await Promise.all(tempDirs.splice(0).map(remove))
+}, timeout)
 
 async function createTempRepo(): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-pool-"))
   tempDirs.push(dir)
-  gitExec(["git", "init", "-b", "main", dir])
-  gitExec(["git", "-C", dir, "config", "user.email", "test@test.com"])
-  gitExec(["git", "-C", dir, "config", "user.name", "Test"])
-  await fs.writeFile(path.join(dir, "README.md"), "init")
-  gitExec(["git", "-C", dir, "add", "."])
-  gitExec(["git", "-C", dir, "commit", "-m", "initial commit"])
+  await seed(dir)
   return dir
 }
 
 function createManager(root: string, poolSize = 1, rewarmDelay = 0, logs?: string[], dir = home): WorktreeManager {
+  const signal = lifetime.signal
   const manager = new WorktreeManager(
     root,
     logs ? (msg) => logs.push(msg) : () => undefined,
     undefined,
-    undefined,
-    poolSize,
+    binary,
+    () => (signal.aborted ? 0 : poolSize),
     dir,
   )
   manager.rewarmDelay = rewarmDelay
@@ -68,7 +76,7 @@ function metaFile(wt: string): string {
 /** A slot as older versions created it, inside `.dustcode/worktrees/`. */
 async function legacySlot(root: string): Promise<string> {
   const slot = path.join(root, ".dustcode", "worktrees", "legacy-slot")
-  gitExec(["git", "-C", root, "worktree", "add", "--detach", slot, "HEAD"])
+  git(["-C", root, "worktree", "add", "--detach", slot, "HEAD"])
   await fs.writeFile(metaFile(slot), JSON.stringify({ pooled: true, owner: 999999, baseRef: "main" }))
   return slot
 }
@@ -99,19 +107,12 @@ async function slotMeta(slot: string): Promise<Record<string, unknown> | undefin
   return JSON.parse(raw) as Record<string, unknown>
 }
 
-async function waitForPooledSlot(root: string, timeout = 10000): Promise<string> {
-  const deadline = Date.now() + timeout
-  while (Date.now() < deadline) {
-    for (const slot of await pooledSlots(root)) {
-      if ((await slotMeta(slot))?.pooled === true) return slot
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-  throw new Error("Timed out waiting for a pooled slot")
+async function waitForPooledSlot(root: string): Promise<string> {
+  return (await waitForPooledSlots(root, 1))[0]!
 }
 
-async function waitForPooledSlots(root: string, count: number, timeout = 10000): Promise<string[]> {
-  const deadline = Date.now() + timeout
+async function waitForPooledSlots(root: string, count: number): Promise<string[]> {
+  const deadline = Date.now() + warm
   while (Date.now() < deadline) {
     const slots: string[] = []
     for (const slot of await pooledSlots(root)) {
@@ -147,7 +148,8 @@ describe("WorktreeManager pool warm-up", () => {
 
     await manager.reconcilePool()
     manager.warmPool()
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    const deadline = Date.now() + warm
+    while (!logs.some((line) => line.includes("not pre-warming worktrees")) && Date.now() < deadline) await Bun.sleep(25)
 
     expect(await pooledSlots(root)).toEqual([])
     expect(existsSync(path.join(root, ".dustcode"))).toBe(false)
@@ -196,7 +198,7 @@ describe("WorktreeManager pool claim", () => {
     await new Promise((resolve) => setTimeout(resolve, 500))
     expect((await pooledSlots(root)).filter((dir) => dir !== slot)).toEqual([])
 
-    const next = await waitForPooledSlot(root, 10000)
+    const next = await waitForPooledSlot(root)
     expect(next).not.toBe(slot)
   })
 
@@ -222,18 +224,18 @@ describe("WorktreeManager pool claim", () => {
     manager.warmPool()
     const slot = await waitForPooledSlot(root)
     const name = path.basename(slot)
-    const git = simpleGit(root)
+    const repo = simpleGit(root)
 
-    gitExec(["git", "-C", root, "checkout", "-b", name])
-    gitExec(["git", "-C", root, "commit", "--allow-empty", "-m", "preserve this commit"])
-    const original = (await git.revparse(["HEAD"])).trim()
-    gitExec(["git", "-C", root, "checkout", "main"])
-    gitExec(["git", "-C", root, "commit", "--allow-empty", "-m", "advance base"])
-    const head = (await git.revparse(["HEAD"])).trim()
+    git(["-C", root, "checkout", "-b", name])
+    git(["-C", root, "commit", "--allow-empty", "-m", "preserve this commit"])
+    const original = (await repo.revparse(["HEAD"])).trim()
+    git(["-C", root, "checkout", "main"])
+    git(["-C", root, "commit", "--allow-empty", "-m", "advance base"])
+    const head = (await repo.revparse(["HEAD"])).trim()
 
     const result = await manager.createWorktree({})
 
-    expect((await git.revparse([`refs/heads/${name}`])).trim()).toBe(original)
+    expect((await repo.revparse([`refs/heads/${name}`])).trim()).toBe(original)
     expect(result.branch).not.toBe(name)
     expect((await simpleGit(result.path).revparse(["HEAD"])).trim()).toBe(head)
     expect((await simpleGit(result.path).raw(["symbolic-ref", "--short", "HEAD"])).trim()).toBe(result.branch)
@@ -248,8 +250,8 @@ describe("WorktreeManager pool claim", () => {
     const slot = await waitForPooledSlot(root)
 
     await fs.writeFile(path.join(root, "next.txt"), "next")
-    gitExec(["git", "-C", root, "add", "."])
-    gitExec(["git", "-C", root, "commit", "-m", "second"])
+    git(["-C", root, "add", "."])
+    git(["-C", root, "commit", "-m", "second"])
     const head = (await simpleGit(root).revparse(["HEAD"])).trim()
 
     const result = await manager.createWorktree({ branchName: "delta" })
@@ -271,7 +273,7 @@ describe("WorktreeManager pool stale slot", () => {
     manager.warmPool()
     const slot = await waitForPooledSlot(root)
 
-    await fs.rm(slot, { recursive: true, force: true })
+    await remove(slot)
     expect(existsSync(slot)).toBe(false)
 
     const result = await manager.createWorktree({})
@@ -306,7 +308,7 @@ describe("WorktreeManager pool stale slot", () => {
     const healthy = refilled.find((slot) => slot !== stale)
     expect(healthy).toBeDefined()
 
-    await fs.rm(stale, { recursive: true, force: true })
+    await remove(stale)
     expect(existsSync(stale)).toBe(false)
 
     const result = await manager.createWorktree({})
@@ -450,7 +452,7 @@ describe("WorktreeManager commit detection", () => {
   it("reports an empty repository through the commit check", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-pool-empty-"))
     tempDirs.push(root)
-    gitExec(["git", "init", "-b", "main", root])
+    git(["init", "-b", "main", root])
 
     await expect(createManager(root).defaultBranch()).rejects.toThrow(
       "This repository has no commits yet. Create an initial commit before using worktrees.",

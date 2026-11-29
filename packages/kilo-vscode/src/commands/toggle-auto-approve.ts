@@ -1,14 +1,9 @@
 import * as vscode from "vscode"
+import { isAbsolute, normalize } from "node:path"
 import type { Event, KiloClient } from "@kilocode/sdk/v2/client"
 import { replyOnce } from "../kilo-provider/handlers/permission-handler"
 import { retry } from "../services/cli-backend/retry"
 import type { KiloConnectionService } from "../services/cli-backend/connection-service"
-
-/**
- * Callback that resolves the correct working directory for a session.
- * For worktree sessions this returns the worktree path; otherwise the workspace root.
- */
-export type DirectoryResolver = (sessionId?: string) => string
 
 /**
  * Returns every unique directory the extension tracks
@@ -37,37 +32,43 @@ const KEY = "enabled"
 export function registerToggleAutoApprove(
   context: vscode.ExtensionContext,
   connectionService: KiloConnectionService,
-  resolve: DirectoryResolver,
   directories: AllDirectories,
 ): AutoApproveController {
   let active = readActive()
-  // Bumped on disable to invalidate in-flight enable drains
+  let intent = active
+  let writes: Promise<unknown> = Promise.resolve()
+  // While saving or after a failed save, the stored value is not proof of current intent.
+  let hold = false
   let generation = 0
   const listeners = new Set<(active: boolean) => void>()
   const pending = new Map<string, Promise<boolean>>()
 
-  const answer = (id: string, dir: string, snapshot = generation) => {
+  const answer = (id: string, dir: string, snapshot: number, valid: () => boolean) => {
+    if (connectionService.isPermissionResponseClaimed(id)) return Promise.resolve(false)
     const key = JSON.stringify([dir, id, snapshot])
     const existing = pending.get(key)
     if (existing) return existing
     const client = tryGetClient(connectionService)
     if (!client) return Promise.resolve(false)
-    const result = replyOnce(client, id, dir, () => active && generation === snapshot).finally(() =>
-      pending.delete(key),
-    )
+    const result = replyOnce(
+      client,
+      id,
+      dir,
+      () =>
+        active &&
+        generation === snapshot &&
+        tryGetClient(connectionService) === client &&
+        valid() &&
+        !connectionService.isPermissionResponseClaimed(id),
+    ).finally(() => pending.delete(key))
     pending.set(key, result)
     return result
   }
 
-  const notify = () => {
-    for (const listener of listeners) listener(active)
-  }
-
-  const setActive = async (next: boolean) => {
+  const set = (next: boolean) => {
+    if (next === active) return
     active = next
-    generation++
-    notify()
-    await vscode.workspace.getConfiguration(CONFIG).update(KEY, active, target())
+    for (const listener of listeners) listener(active)
   }
 
   const drain = async () => {
@@ -77,12 +78,15 @@ export function registerToggleAutoApprove(
     if (!client) return
     for (const dir of new Set(directories())) {
       if (generation !== snapshot) break
+      if (!isAbsolute(dir)) continue
       try {
-        const { data: pending } = await retry(() => client.permission.list({ directory: dir }, { throwOnError: true }))
-        for (const req of pending) {
+        const { data: pending } = await retry(() =>
+          client.permission.list({ directory: dir }, { throwOnError: true, signal: AbortSignal.timeout(5_000) }),
+        )
+        for (const req of pending ?? []) {
           if (generation !== snapshot) break
           if (req.metadata?.["sandboxEscalation"] === true || req.metadata?.["skillShell"] === true) continue
-          await answer(req.id, dir, snapshot)
+          await answer(req.id, dir, snapshot, () => tryGetClient(connectionService) === client)
         }
       } catch (err) {
         console.error("[Dustcode] toggleAutoApprove: failed to list pending permissions:", err)
@@ -91,9 +95,40 @@ export function registerToggleAutoApprove(
   }
 
   const toggle = async () => {
-    await setActive(!active)
-    vscode.window.showInformationMessage(
-      active ? "Auto-approve enabled. Sandbox escalation prompts are excluded." : "Auto-approve disabled",
+    const next = !intent
+    intent = next
+    hold = true
+    const snapshot = ++generation
+    const save = writes.then(async () => {
+      try {
+        await vscode.workspace.getConfiguration(CONFIG).update(KEY, next, vscode.ConfigurationTarget.Global)
+        return true
+      } catch {
+        return false
+      }
+    })
+    writes = save
+    if (!next) set(false)
+
+    const saved = await save
+    if (snapshot !== generation) return active
+    if (!saved) {
+      intent = false
+      void vscode.window.showWarningMessage(
+        next
+          ? "Could not enable auto-approve in VS Code User settings. Auto-approve remains off."
+          : "Auto-approve is off in this window, but saving to VS Code User settings failed. The saved preference may re-enable it after restart.",
+      )
+      return active
+    }
+
+    hold = false
+    set(next)
+    if (snapshot !== generation) return active
+    void vscode.window.showInformationMessage(
+      next
+        ? "Auto-approve enabled in VS Code User settings, including already-pending requests across all tracked projects. Sandbox escalation and skill shell prompts are excluded."
+        : "Auto-approve disabled in VS Code User settings.",
     )
     await drain()
     return active
@@ -103,19 +138,23 @@ export function registerToggleAutoApprove(
     if (!active) return false
     if (event.properties.metadata?.["sandboxEscalation"] === true || event.properties.metadata?.["skillShell"] === true)
       return false
-    const dir =
-      directory ?? connectionService.getPermissionDirectory(event.properties.id) ?? resolve(event.properties.sessionID)
-    return answer(event.properties.id, dir)
+    const id = event.properties.id
+    const dir = connectionService.getPermissionDirectory(id)
+    if (!dir || !isAbsolute(dir) || (directory !== undefined && normalize(directory) !== normalize(dir))) return false
+    const valid = () =>
+      connectionService.getPermissionSession(id) === event.properties.sessionID &&
+      connectionService.getPermissionDirectory(id) === dir
+    return valid() ? answer(id, dir, generation, valid) : false
   }
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (!event.affectsConfiguration(`${CONFIG}.${KEY}`)) return
+      if (hold || !event.affectsConfiguration(`${CONFIG}.${KEY}`)) return
       const next = readActive()
       if (next === active) return
-      active = next
+      intent = next
       generation++
-      notify()
+      set(next)
       void drain()
     }),
     {
@@ -146,14 +185,7 @@ export function registerToggleAutoApprove(
 }
 
 function readActive(): boolean {
-  return vscode.workspace.getConfiguration(CONFIG).get(KEY, false)
-}
-
-function target(): vscode.ConfigurationTarget {
-  const info = vscode.workspace.getConfiguration(CONFIG).inspect<boolean>(KEY)
-  if (info?.workspaceFolderValue !== undefined) return vscode.ConfigurationTarget.WorkspaceFolder
-  if (info?.workspaceValue !== undefined) return vscode.ConfigurationTarget.Workspace
-  return vscode.ConfigurationTarget.Global
+  return vscode.workspace.getConfiguration(CONFIG).inspect<boolean>(KEY)?.globalValue === true
 }
 
 function tryGetClient(connectionService: KiloConnectionService): KiloClient | undefined {

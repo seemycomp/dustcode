@@ -10,6 +10,7 @@ import type { PRReviewContext } from "../../src/agent-manager/pr/review-context"
 import type { PRReviewResult } from "../../src/shared/pr-comment-actions"
 import { links } from "../fixtures/symlink"
 import { deadline } from "../fixtures/deadline"
+import { binary } from "../fixtures/git"
 
 let controller: AbortController
 const exec = proc.exec
@@ -99,7 +100,7 @@ describe("working-tree PR suggestions", () => {
   beforeEach(async () => {
     controller = new AbortController()
     execution = spyOn(proc, "exec").mockImplementation((cmd, args, opts) =>
-      exec(cmd, args, { ...opts, signal: controller.signal }),
+      exec(cmd === "git" ? binary : cmd, args, { ...opts, signal: controller.signal }),
     )
     pending.clear()
     directory = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "kilo-suggestion-")))

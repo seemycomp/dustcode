@@ -95,6 +95,7 @@ const TSX_FILES = [
   path.join(ROOT, "webview-ui/src/components/shared/BranchSelect.tsx"),
   path.join(ROOT, "webview-ui/src/components/chat/TabDnd.tsx"),
   path.join(ROOT, "webview-ui/src/components/chat/SessionTab.tsx"),
+  path.join(ROOT, "webview-ui/src/components/chat/SessionTabMenu.tsx"),
   path.join(ROOT, "webview-ui/diff-viewer/BaseBranchPicker.tsx"),
   path.join(ROOT, "webview-ui/diff-viewer/SendAllButton.tsx"),
 ]
@@ -292,8 +293,9 @@ describe("Agent Manager leftover worktree folders", () => {
    * object, or reformatting the file all leave this red only if the push genuinely stops happening.
    * `orphan-sizing.test.ts` covers the other half: that a completed pass actually calls the hook.
    */
-  it("wires a fresh project context's sized hook to a webview push, through the real construction path", () => {
+  it("wires active roots and fresh project sizing through to the webview", () => {
     const pushed: unknown[] = []
+    const sent: unknown[] = []
     const disposable = { dispose: () => undefined }
     const host = {
       workspacePath: () => "/repo",
@@ -314,6 +316,7 @@ describe("Agent Manager leftover worktree folders", () => {
       pushState: (ctx) => pushed.push(ctx),
       changed: () => undefined,
       selected: () => undefined,
+      post: (message) => sent.push(message),
     })
 
     const ctx = wiring.contexts.pinned()
@@ -321,6 +324,13 @@ describe("Agent Manager leftover worktree folders", () => {
 
     expect(ctx, "the fake host must be enough to produce a context").toBeDefined()
     expect(pushed).toEqual([ctx])
+    if (!ctx) throw new Error("Missing pinned context")
+    wiring.messages.activate(ctx)
+    wiring.messages.empty()
+    expect(sent).toEqual([
+      { type: "workspaceDirectoryChanged", directory: ctx.root },
+      { type: "workspaceDirectoryChanged", directory: "" },
+    ])
   })
 
   it("uses the shared check glyph for selection instead of a bespoke one", () => {

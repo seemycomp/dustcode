@@ -1,5 +1,5 @@
 import * as path from "path"
-import { existsSync, readFileSync } from "fs"
+import { existsSync, readFileSync, statSync } from "fs"
 import * as vscode from "vscode"
 import { TRANSIENT as MEMORY_TRANSIENT } from "@kilocode/kilo-memory/schema"
 import type {
@@ -161,13 +161,14 @@ import { mergeInjected } from "./shared/injected-prompt"
 import { completesWithoutStatus, goalControl } from "./kilo-provider/command-completion"
 import { KiloProviderMemory } from "./kilo-provider/memory"
 import { resubmitMessage } from "./kilo-provider/resubmit-message"
-import type { ResubmitMessageRequest } from "../webview-ui/src/types/messages"
+import type { ResubmitMessageRequest, WebviewMessage as ChatMessage } from "../webview-ui/src/types/messages"
 import { sessionCheckpoints } from "./kilo-provider/session-checkpoints"
 
 import {
   buildActionContext,
   computeDefaultSelection,
   fetchProviderData,
+  invalidateProviderData,
   validateRecents,
   validateFavorites,
   connectProvider as connectProviderAction,
@@ -314,6 +315,17 @@ const mapAgent = (a: Agent) => ({
 // message.part.* events are always session-scoped; drop them when the session is unknown.
 const SESSION_SCOPED_PART_EVENTS = new Set(["message.part.updated", "message.part.delta", "message.part.removed"])
 const isSessionScopedPartEvent = (type: string) => SESSION_SCOPED_PART_EVENTS.has(type)
+const SESSION_WRITES = new Set([
+  "abort",
+  "compact",
+  "deleteMessage",
+  "deleteSession",
+  "renameSession",
+  "resubmitMessage",
+  "revertSession",
+  "unrevertSession",
+])
+
 // Events that change the activity state of a sidebar row: status, outcome, input requests, and wakeups.
 const ACTIVITY_EVENTS = new Set<string>([
   "session.status",
@@ -460,6 +472,8 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private storedProviderKeys: Record<string, StoredProviderKey> = {}
   /** Coalesce provider refreshes — at most one follow-up rerun when a request lands mid-flight. */
   private providersRefresh: Promise<void> | null = null
+  private providersScope: string | null = null
+  private providerSelection = 0
   private providersQueued = false
   private providersRetry = false
   private providersGeneration = 0
@@ -506,6 +520,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private readonly openSessionIds = new Set<string>()
   private modelUsageSessionIds: Set<string> = new Set()
   private syncedChildSessions: Set<string> = new Set()
+  private inherited = new Map<string, { parent: string; project: string; dir: string }>()
   private readonly inspectorSessionIds = new Set<string>()
   private get checkpoints() {
     return sessionCheckpoints(this.connectionService)
@@ -772,12 +787,15 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   public setProjectDirectory(directory: string | null): void {
     if (this.projectDirectory === directory) return
     this.projectDirectory = directory
+    this.providerSelection++
     this.providerUsageGeneration++
     this.cachedProviderUsageMessage = null
     this.configBindings.clear()
     this.cachedConfigMessage = null
     this.postMessage({ type: "workspaceDirectoryChanged", directory: directory ?? "" })
     this.postMessage({ type: "configBindingExpired", reason: "project-changed" })
+    this.resetProviders()
+    void this.fetchAndSendProviders()
   }
 
   public setDiffVirtualProvider(provider: import("./DiffVirtualProvider").DiffVirtualProvider): void {
@@ -833,12 +851,12 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     )
   }
 
-  private validateScope(id?: string): void {
+  private validateScope(id?: string, inherit = true): void {
     if (this.opts.nativeSessionTab?.unavailable)
       throw new Error("This conversation's saved working directory is unavailable. Reopen it from Agent Manager.")
     const scope = this.opts.nativeSessionScope
     if (!scope) return
-    if (id && this.syncedChildSessions.has(id)) {
+    if (inherit && id && this.syncedChildSessions.has(id)) {
       scope.validate()
       if (sameDirectory(this.sessionDirectories.get(id) ?? "", scope.directory)) return
       throw new Error("This child conversation is outside this tab's working directory.")
@@ -1210,6 +1228,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
   public async renameCurrentSession(): Promise<void> {
     const id = this.contextSessionID ?? this.currentSession?.id
+    const owner = this.writeProject(id)
     this.validateScope(id)
     const session =
       id === this.currentSession?.id ? this.currentSession : id ? await this.getSessionInfo(id) : undefined
@@ -1230,7 +1249,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     if (title === undefined || !this.webview) return
     const result = parseSessionTitle(title)
     if ("error" in result || result.value === session.title) return
-    await this.handleRenameSession(session.id, result.value)
+    await this.handleRenameSession(session.id, result.value, owner)
   }
 
   public canReceiveReviewComments(): boolean {
@@ -1403,6 +1422,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.webviewMessageDisposable = webview.onDidReceiveMessage(async (message) => {
       if (!this.accepts(message)) return
       if (this.acknowledge(message)) return
+      const intent = this.writeIntent(message)
       const intercepted = await interceptMessage(message, {
         workspaceDir: (sid) => this.getWorkspaceDirectory(sid ?? this.currentSession?.id),
         post: (m) => this.postMessage(m),
@@ -1496,6 +1516,10 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       if (await this.handleProfileDataMessage(message)) return
       if (this.handleMigrationMessage(message)) return
       if (this.handleNotificationSettingsMessage(message)) return
+      if (SESSION_WRITES.has(message.type)) {
+        await this.sessionWrite(message, intent)
+        return
+      }
       switch (message.type) {
         case "requestWorkspaceScope":
           this.sendWorkspaceScope()
@@ -1518,31 +1542,13 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           await this.sendWebviewMessage(message as SendWebviewMessage)
           break
         }
-        case "resubmitMessage":
-          await this.handleResubmitMessage(message as ResubmitMessageRequest)
-          break
         case "sendCommand": {
           await this.sendWebviewCommand(message)
           break
         }
-        case "abort":
-          this.cancelRetry(message.sessionID ?? "")
-          await this.handleAbort(message.sessionID, message.scope)
-          break
-        case "revertSession":
-          this.checkpoint(message.sessionID, () =>
-            this.handleRevertSession(message.sessionID, message.messageID, message.partID),
-          )
-          break
-        case "unrevertSession":
-          this.checkpoint(message.sessionID, () => this.handleUnrevertSession(message.sessionID))
-          break
-        case "deleteMessage":
-          await this.handleDeleteMessage(message.sessionID, message.messageID, message.requestID)
-          break
         case "permissionResponse":
           await handlePermissionResponse(
-            this.permissionCtx,
+            this.permissionContext(intent.project),
             message.permissionId,
             message.sessionID,
             message.response,
@@ -1562,6 +1568,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           this.contextSessionID = undefined
           this.setCurrentSession(null)
           this.focusSession()
+          this.postMessage({ type: "workspaceDirectoryChanged", directory: this.attachmentDirectory() })
           break
         case "loadMessages":
           // Don't await: allow parallel loads so rapid session switching
@@ -1639,7 +1646,9 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         case "saveImage":
           return saveImage(this.getWorkspaceDirectory(this.currentSession?.id), message)
         case "requestProviders":
-          this.fetchAndSendProviders().catch((e) => console.error("[Dustcode] fetchAndSendProviders failed:", e))
+          this.fetchAndSendProviders(message.refresh !== true).catch((e) =>
+            console.error("[Dustcode] fetchAndSendProviders failed:", e),
+          )
           break
         case "connectProvider":
         case "authorizeProviderOAuth":
@@ -1651,18 +1660,20 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         case "anacondaDesktopStatus":
         case "anacondaDesktopOpen":
         case "anacondaDesktopSync":
-        case "cancelAnacondaDesktopRequest":
+        case "cancelAnacondaDesktopRequest": {
+          const current = () => message.type === "cancelAnacondaDesktopRequest" || this.currentProviderScope(message.scope)
+          if (!current()) break
           await this.anacondaDesktop.handle(message, {
             client: this.client,
-            directory: this.getWorkspaceDirectory(),
-            post: (reply) => this.postMessage(reply),
-            refresh: () => this.fetchAndSendProviders(),
+            directory: this.providerDirectory(),
+            post: (reply) => current() && this.postMessage(reply),
+            refresh: async () => {
+              if (current()) await this.fetchAndSendProviders()
+            },
             error: getErrorMessage,
           })
           break
-        case "compact":
-          await this.handleCompact(message.sessionID, message.providerID, message.modelID)
-          break
+        }
         case "requestAgents":
           this.fetchAndSendAgents().catch((e) => console.error("[Dustcode] fetchAndSendAgents failed:", e))
           break
@@ -1681,14 +1692,16 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           this.handleRemoveAgent(message.name).catch((e) => console.error("[Dustcode] handleRemoveAgent failed:", e))
           break
         case "questionReply":
-          this.noteFollowup(message.answers, message.sessionID)
-          if (!(await handleQuestionReply(this.questionCtx, message.requestID, message.answers, message.sessionID))) {
-            this.pendingFollowup = null
-          }
+          await handleQuestionReply(
+            this.questionContext(intent.project),
+            message.requestID,
+            message.answers,
+            message.sessionID,
+            (dir) => this.noteFollowup(message.answers, dir),
+          )
           break
         case "questionReject":
-          this.pendingFollowup = null
-          await handleQuestionReject(this.questionCtx, message.requestID, message.sessionID)
+          await handleQuestionReject(this.questionContext(intent.project), message.requestID, message.sessionID)
           break
         case "sessionCostAlertResponse":
           await this.handleCostAlertResponse(message.sessionID, message.limit, message.response)
@@ -1794,12 +1807,6 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
               if (s) this.sendRemoteStatus()
             })
             .catch((err) => console.error("[Dustcode] remote message failed:", err))
-          break
-        case "deleteSession":
-          await this.handleDeleteSession(message.sessionID)
-          break
-        case "renameSession":
-          await this.handleRenameSession(message.sessionID, message.title)
           break
         case "updateSetting":
           await this.handleUpdateSetting(message.key, message.value)
@@ -1921,11 +1928,83 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.webviewMessageDisposable = watchWorkStyleConfig((msg) => this.postMessage(msg), this.webviewMessageDisposable)
   }
 
+  private writeIntent(message: Record<string, unknown>) {
+    const project = this.opts.projectQualifier?.()?.projectId ?? ""
+    const sid =
+      typeof message.sessionID === "string" ? message.sessionID : (this.contextSessionID ?? this.currentSession?.id)
+    const owner = SESSION_WRITES.has(String(message.type)) ? this.writeProject(sid) : ""
+    return { project, sid, owner }
+  }
+
+  private async sessionWrite(message: ChatMessage, intent: { sid?: string; owner: string }): Promise<void> {
+    const { sid, owner } = intent
+    switch (message.type) {
+      case "resubmitMessage":
+        return this.handleResubmitMessage(message, owner)
+      case "compact":
+        return this.handleCompact(sid, message.providerID, message.modelID, owner)
+      case "abort":
+        if (sid) await this.handleAbort(sid, message.scope, owner)
+        return
+      case "revertSession":
+        void this.checkpoint(message.sessionID, () =>
+          this.handleRevertSession(message.sessionID, message.messageID, message.partID, undefined, owner),
+        )
+        return
+      case "unrevertSession":
+        void this.checkpoint(message.sessionID, () => this.handleUnrevertSession(message.sessionID, owner))
+        return
+      case "deleteMessage":
+        return this.handleDeleteMessage(message.sessionID, message.messageID, message.requestID, owner)
+      case "deleteSession":
+        return this.handleDeleteSession(message.sessionID, owner)
+      case "renameSession":
+        return this.handleRenameSession(message.sessionID, message.title, owner)
+    }
+  }
+
   private accepts(message: Record<string, unknown>): boolean {
     try {
       this.validateNativeMessage(message)
       return true
     } catch (error) {
+      const sid = typeof message.sessionID === "string" ? message.sessionID : undefined
+      const reason = getErrorMessage(error)
+      if (message.type === "permissionResponse") {
+        this.postMessage({ type: "permissionError", permissionID: message.permissionId, reason })
+        return false
+      }
+      if (message.type === "questionReply" || message.type === "questionReject") {
+        this.postMessage({ type: "questionError", requestID: message.requestID, reason })
+        return false
+      }
+      if (message.type === "abort") {
+        const scope = this.opts.nativeSessionScope
+        const id = sid ?? this.contextSessionID ?? this.currentSession?.id
+        if (id && (message.projectId == null || message.projectId === scope?.projectId)) this.cancelRetry(id)
+      }
+      if (message.type === "deleteMessage") {
+        this.postMessage({ type: "error", message: reason, sessionID: sid })
+        this.postMessage({
+          type: "deleteMessageResult",
+          sessionID: sid,
+          messageID: message.messageID,
+          requestID: message.requestID,
+          success: false,
+        })
+        return false
+      }
+      if (message.type === "resubmitMessage") {
+        this.postMessage({
+          type: "resubmitMessageResult",
+          sessionID: sid,
+          messageID: message.messageID,
+          requestID: message.requestID,
+          success: false,
+          error: reason,
+        })
+        return false
+      }
       if (["sendMessage", "sendCommand"].includes(String(message.type))) {
         this.postMessage({
           type: "sendMessageFailed",
@@ -1954,22 +2033,31 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       message.type === "syncSession" || message.type === "openSubAgentViewer"
         ? message.parentSessionID
         : (message.sessionID ?? message.sessionId)
-    if (message.type !== "webviewReady") this.validateScope(typeof id === "string" ? id : undefined)
     const scope = this.opts.nativeSessionScope
-    if (!scope) return
-    if (typeof message.projectId === "string" && message.projectId !== scope.projectId)
-      throw new Error("This action belongs to a different project.")
-    const permission =
-      message.type === "permissionResponse" && typeof message.permissionId === "string"
-        ? this.connectionService.getPermissionDirectory(message.permissionId)
-        : undefined
+    const permission = message.type === "permissionResponse" && typeof message.permissionId === "string"
     const question =
       ["questionReply", "questionReject"].includes(String(message.type)) && typeof message.requestID === "string"
-        ? this.connectionService.getQuestionDirectory(message.requestID)
-        : undefined
-    const directory = permission ?? question
-    if (directory && !sameDirectory(directory, scope.directory))
-      throw new Error("This request belongs to a different working directory.")
+    const write = SESSION_WRITES.has(String(message.type))
+    if (message.type !== "webviewReady")
+      this.validateScope(
+        scope && (write || permission || question) ? undefined : typeof id === "string" ? id : undefined,
+      )
+    if (!scope) return
+    if (write) {
+      const sid = typeof id === "string" ? id : (this.contextSessionID ?? this.currentSession?.id)
+      if (sid) this.writeDirectory(sid)
+    }
+    if (typeof message.projectId === "string" && message.projectId !== scope.projectId)
+      throw new Error("This action belongs to a different project.")
+    if (!permission && !question) return
+    const dir = permission
+      ? this.connectionService.getPermissionDirectory(String(message.permissionId))
+      : this.connectionService.getQuestionDirectory(String(message.requestID))
+    const owner = permission
+      ? this.connectionService.getPermissionSession(String(message.permissionId))
+      : this.connectionService.getQuestionSession(String(message.requestID))
+    if (!dir || !owner || (id !== undefined && id !== owner) || !this.allowsRequest(owner, dir))
+      throw new Error("This request's conversation or working directory could not be verified.")
   }
 
   private async sendWebviewCommand(
@@ -2012,26 +2100,38 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     return
   }
 
-  private async handleResubmitMessage(input: ResubmitMessageRequest): Promise<void> {
+  private async handleResubmitMessage(input: ResubmitMessageRequest, project?: string): Promise<void> {
     try {
-      const dir = this.getWorkspaceDirectory(input.sessionID)
+      const owner = project ?? this.writeProject(input.sessionID)
+      const validate = (dir: string, client: KiloClient) => {
+        if (this.requireClient() !== client || !sameDirectory(this.writeDirectory(input.sessionID, owner), dir))
+          throw new Error("This conversation's working directory changed while resending the message.")
+      }
       const ok = await resubmitMessage(input, {
-        client:
-          this.client ??
-          (() => {
-            throw new Error("Not connected to CLI backend")
-          })(),
-        directory: dir,
-        checkpoint: (run) => this.checkpoint(input.sessionID, run),
-        stop: async () => {
-          await this.stopSession(input.sessionID, "tree", true)
+        target: () => {
+          const dir = this.writeDirectory(input.sessionID, owner)
+          return { dir, client: this.requireClient() }
         },
-        revert: () => this.handleRevertSession(input.sessionID, input.messageID, undefined, true),
-        send: async (prompt) => {
-          const editorContext = await this.gatherEditorContext(dir)
-          await this.connectionService.prepareTools(dir)
+        checkpoint: (run) => this.checkpoint(input.sessionID, run),
+        stop: async ({ dir, client }) => {
+          validate(dir, client)
+          this.cancelRetry(input.sessionID, dir)
+          await this.stopSession(input.sessionID, dir, "tree", true, client)
+        },
+        revert: (target) => {
+          validate(target.dir, target.client)
+          return this.handleRevertSession(input.sessionID, input.messageID, undefined, target)
+        },
+        send: async (prompt, { dir, client }) => {
           const messageID = prompt.messageID
-          this.connectionService.recordMessageSessionId(messageID, input.sessionID)
+          const prepare = async (signal: AbortSignal) => {
+            const context = await this.gatherEditorContext(dir)
+            signal.throwIfAborted()
+            validate(dir, client)
+            await this.connectionService.prepareTools(dir)
+            return context
+          }
+          let prepared: ReturnType<typeof prepare> | undefined
           const request = {
             sessionID: input.sessionID,
             directory: dir,
@@ -2040,27 +2140,39 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
             variant: prompt.variant,
             snapshotInitialization: this.opts.snapshotInitialization,
           }
-          await runWithMessageConfirmation(this.confirmations, messageID, "KiloProvider: Resubmit request", () =>
-            this.withRetry(
-              () =>
-                prompt.command
-                  ? this.client!.session.command({
+          const sent = await runWithMessageConfirmation(
+            this.confirmations,
+            messageID,
+            "KiloProvider: Resubmit request",
+            () => this.withRetry(
+              async (signal) => {
+                const editorContext = await (prepared ??= prepare(signal))
+                signal.throwIfAborted()
+                validate(dir, client)
+                this.connectionService.recordMessageSessionId(messageID, input.sessionID)
+                return prompt.command
+                  ? client.session.command({
                       ...request,
                       command: prompt.command.name,
                       arguments: prompt.command.args,
                       model: prompt.model ? `${prompt.model.providerID}/${prompt.model.modelID}` : undefined,
                       parts: prompt.parts.filter((part): part is FilePartInput => part.type === "file"),
                     })
-                  : this.client!.session.promptAsync({
+                  : client.session.promptAsync({
                       ...request,
                       parts: prompt.parts as Array<TextPartInput | FilePartInput>,
                       model: prompt.model,
                       editorContext,
-                    }),
+                    })
+              },
               input.sessionID,
+              dir,
               messageID,
+              owner,
             ),
           )
+          // The confirmation wrapper returns undefined only for a server-acknowledged transport error.
+          if (sent === false) throw new Error("The edited message was not resent. Check the conversation and retry.")
           await rewindSessionReview(this.connectionService, input.sessionID, dir)
           return true
         },
@@ -2322,6 +2434,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.connectionState = "connecting"
     this.connectionGeneration++
     this.configBindings.clear()
+    if (this.providersScope !== null) this.resetProviders()
     this.postMessage({ type: "connectionState", state: "connecting" })
 
     // Clean up any existing subscriptions (e.g., sidebar re-shown)
@@ -2410,6 +2523,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         if (this.connectionState !== state) {
           this.connectionGeneration++
           this.configBindings.clear()
+          if (this.providersScope !== null) this.resetProviders()
         }
         this.connectionState = state
         this.postConnectionState(error)
@@ -2487,7 +2601,9 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           languageOverride: langConfig.get<string>("language"),
           nativeSessionTab: this.nativeTab(),
           fontSize: getWebviewFontSize(),
-          workspaceDirectory: this.getProjectDirectory(this.currentSession?.id),
+          workspaceDirectory: this.opts.settingsPanel
+            ? this.getProjectDirectory(this.currentSession?.id)
+            : this.attachmentDirectory(this.currentSession?.id),
         })
       }
       this.postConnectionState()
@@ -2499,13 +2615,15 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         void this.checkConfigWarnings("init")
       }
 
+      // The model picker doesn't need to wait for session history to recover.
+      const providers = this.fetchAndSendProviders(true)
       await this.syncWebviewState("initializeConnection")
       await this.flushPendingSessionRefresh("initializeConnection")
       this.recoverPendingPrompts()
 
       // Fetch providers, agents, skills, config, notifications, and session statuses in parallel
       await Promise.all([
-        this.fetchAndSendProviders(),
+        providers,
         this.fetchAndSendAgents(),
         this.fetchAndSendSkills(),
         this.fetchAndSendCommands(),
@@ -2630,7 +2748,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         console.warn("[Dustcode] KiloProvider: getSession failed (non-critical):", e)
         return undefined
       })
-    this.postMessage({ type: "workspaceDirectoryChanged", directory: this.getWorkspaceDirectory(sessionID) })
+    this.postMessage({ type: "workspaceDirectoryChanged", directory: dir })
     this.sync(sessionID, dir, signal, refresh)
     return details
   }
@@ -2811,6 +2929,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
     this.syncedChildSessions.add(sessionID)
     this.trackedSessionIds.add(sessionID)
+    const owner = this.writeProject(parentSessionID)
 
     // Inherit the parent's worktree directory so permission responses use
     // the correct backend Instance. Without this, child sessions in Agent
@@ -2837,6 +2956,16 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         retry(() => this.client!.session.get({ sessionID, directory: workspaceDir }, { throwOnError: true })),
         retry(() => this.client!.session.messages({ sessionID, directory: workspaceDir }, { throwOnError: true })),
       ])
+      if (
+        parentSessionID &&
+        parentSessionID !== sessionID &&
+        this.syncedChildSessions.has(sessionID) &&
+        info.data.id === sessionID &&
+        info.data.parentID === parentSessionID &&
+        sameDirectory(info.data.directory, workspaceDir)
+      ) {
+        this.inherited.set(sessionID, { parent: parentSessionID, project: owner, dir: workspaceDir })
+      }
       this.postMessage({ type: "sessionUpdated", session: this.sessionToWebview(info.data) })
 
       const messages = history.data.map((m) => ({
@@ -2879,6 +3008,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       return
     }
     if (!this.syncedChildSessions.delete(sessionID)) return
+    this.inherited.delete(sessionID)
     const status = this.sessionStatusMap.get(sessionID)
     // Offline is not the end of a turn: the session reconnects and continues. Keep the owner so a
     // later status can clear the offline state on the row.
@@ -3059,7 +3189,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.postMessage({ type: "sessionDeleted", projectId: ref.projectId, sessionID: ref.sessionId })
   }
 
-  private pruneDeletedSession(sessionID: string): void {
+  private pruneDeletedSession(sessionID: string, directory?: string): void {
     this.removedSessionIds.add(sessionID)
     this.trackedSessionIds.delete(sessionID)
     this.openSessionIds.delete(sessionID)
@@ -3069,6 +3199,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.streams.drop(sessionID)
     this.visibleTaskStreams.delete(sessionID)
     this.syncedChildSessions.delete(sessionID)
+    this.inherited.delete(sessionID)
     this.inspectorSessionIds.delete(sessionID)
     this.sessionDirectories.delete(sessionID)
     this.owners.delete(sessionID)
@@ -3087,7 +3218,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       this.activeAlerts.delete(sessionID)
       this.postMessage({ type: "sessionCostAlertResolved", sessionID: sessionID, limit: deletedAlertLimit })
     }
-    this.connectionService.clearPermissionSession(sessionID)
+    this.connectionService.clearPermissionSession(sessionID, directory)
     this.connectionService.pruneSession(sessionID)
     if (this.contextSessionID === sessionID) this.contextSessionID = undefined
     if (this.currentSession?.id === sessionID) {
@@ -3099,26 +3230,23 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   /**
    * Handle deleting a session.
    */
-  private async handleDeleteSession(sessionID: string): Promise<void> {
-    if (!this.client) {
-      this.postMessage({ type: "error", message: "Not connected to CLI backend" })
-      return
-    }
-
+  private async handleDeleteSession(sessionID: string, project?: string): Promise<void> {
     try {
-      const workspaceDir = this.getSessionDirectory(
-        sessionID,
-        this.currentSession?.id === sessionID ? this.currentSession : undefined,
-      )
-      await stopSessionProcesses(this.client, sessionID, workspaceDir)
-      await this.client.session.delete({ sessionID, directory: workspaceDir }, { throwOnError: true })
-      this.pruneDeletedSession(sessionID)
-      if (this.currentSession?.id === sessionID) {
-        this.contextSessionID = undefined
-        this.setCurrentSession(null)
-        this.focusSession(undefined)
+      const target = project ?? this.writeProject(sessionID)
+      const directory = this.writeDirectory(sessionID, target)
+      const client = this.requireClient()
+      const validate = () => {
+        if (this.requireClient() !== client || !sameDirectory(this.writeDirectory(sessionID, target), directory))
+          throw new Error("This conversation's connection or working directory changed during deletion.")
       }
-      this.postMessage({ type: "sessionDeleted", sessionID })
+      await stopSessionProcesses(client, sessionID, directory)
+      validate()
+      await client.session.delete({ sessionID, directory }, { throwOnError: true })
+      validate()
+      const owner = this.opts.nativeSessionScope?.projectId ?? (target || this.inherited.get(sessionID)?.project)
+      if (!owner || !this.opts.routeService?.isSessionAmbiguous(sessionID) || owner === this.writeProject(sessionID))
+        this.pruneDeletedSession(sessionID, directory)
+      this.postMessage({ type: "sessionDeleted", sessionID, ...(owner ? { projectId: owner } : {}) })
     } catch (error) {
       console.error("[Dustcode] KiloProvider: Failed to delete session:", error)
       this.postMessage({
@@ -3128,23 +3256,23 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     }
   }
 
-  private async handleDeleteMessage(sessionID: string, messageID: string, requestID?: string): Promise<void> {
+  private async handleDeleteMessage(
+    sessionID: string,
+    messageID: string,
+    requestID?: string,
+    project?: string,
+  ): Promise<void> {
     const result = {
       type: "deleteMessageResult" as const,
       sessionID,
       messageID,
       ...(requestID !== undefined ? { requestID } : {}),
     }
-    const client = this.client
-    if (!client) {
-      this.postMessage({ type: "error", message: "Not connected to CLI backend", sessionID })
-      this.postMessage({ ...result, success: false })
-      return
-    }
-
     try {
+      const directory = this.writeDirectory(sessionID, project)
+      const client = this.requireClient()
       const response = await client.session.deleteMessage(
-        { sessionID, messageID, directory: this.getWorkspaceDirectory(sessionID), queued: true },
+        { sessionID, messageID, directory, queued: true },
         { throwOnError: true },
       )
       this.postMessage({ ...result, success: response.data === true })
@@ -3162,13 +3290,14 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   /**
    * Handle renaming a session.
    */
-  private async handleRenameSession(sessionID: string, title: string): Promise<void> {
+  private async handleRenameSession(sessionID: string, title: string, project?: string): Promise<void> {
     try {
+      const directory = this.writeDirectory(sessionID, project)
       const updated = await renameSession({
-        client: this.client,
+        client: this.requireClient(),
         sessionID,
         title,
-        directory: this.getWorkspaceDirectory(sessionID),
+        directory,
       })
       if (this.currentSession?.id === sessionID) this.setCurrentSession(updated)
       this.postMessage({ type: "sessionUpdated", session: this.sessionToWebview(updated) })
@@ -3239,8 +3368,43 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.postMessage({ type: "providersLoading" })
   }
 
+  private providerDirectory(): string {
+    // An unresolved standalone panel must not read the window's first project.
+    if (this.projectDirectory === null) return ""
+    return this.opts.nativeSessionScope?.directory ?? this.settingsDirectory()
+  }
+
+  private providerScope(): string {
+    return JSON.stringify([this.providerDirectory(), this.providerSelection, this.connectionGeneration])
+  }
+
+  private resetProviders(): void {
+    this.providersScope = this.providerScope()
+    this.providersGeneration++
+    this.providersRefresh = null
+    this.providersQueued = false
+    this.providersRetry = true
+    this.cachedProvidersMessage = null
+    this.cachedProvidersDirectory = null
+    this.storedProviderKeys = {}
+    this.catalogRetry.update(false)
+    this.postMessage({ type: "providersReset", scope: this.providersScope })
+  }
+
   /** Fetch providers and send to webview. Coalesced: at most one in-flight + one queued. */
-  private async fetchAndSendProviders(): Promise<void> {
+  private async fetchAndSendProviders(reuse = false): Promise<void> {
+    const scope = this.providerScope()
+    if (this.providersScope !== null && this.providersScope !== scope) {
+      this.resetProviders()
+      reuse = false
+    }
+    this.providersScope = scope
+    const dir = this.providerDirectory()
+    if (!dir) {
+      this.postMessage({ type: "providersLoadFailed", scope })
+      return
+    }
+    if (reuse && this.providersRefresh) return this.providersRefresh
     const next = ++this.providersGeneration
     if (this.providersRefresh) {
       this.providersQueued = true
@@ -3251,19 +3415,21 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       let generation = next
       while (true) {
         this.providersQueued = false
-        const client = this.client
+        const client = this.connectionState === "disconnected" || this.connectionState === "error" ? null : this.client
         if (!client) {
           // Nothing was loaded, so remember to fetch once a client is available.
           // The webview retries may already be spent by then.
           if (!this.cachedProvidersMessage) this.providersRetry = true
           if (this.cachedProvidersMessage && generation === this.providersGeneration)
             this.postMessage(this.cachedProvidersMessage)
+          else if (this.connectionState !== "connecting") this.postMessage({ type: "providersLoadFailed", scope })
           return
         }
         try {
           const { response, authMethods, authStates, storedKeys, organizationId, ready, unavailable } =
-            await fetchProviderData(client, this.getWorkspaceDirectory())
-          if (generation !== this.providersGeneration || client !== this.client) {
+            await fetchProviderData(client, dir, reuse && !this.providersRetry && generation === next)
+          if (this.disposed || scope !== this.providerScope() || client !== this.client) return
+          if (generation !== this.providersGeneration) {
             if (!this.providersQueued) return
             generation = this.providersGeneration
             continue
@@ -3272,6 +3438,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           const settings = vscode.workspace.getConfiguration("dustcode.model")
           const message = {
             type: "providersLoaded",
+            scope,
             providers: indexProvidersById(response.all),
             connected: response.connected,
             defaults: response.default,
@@ -3288,18 +3455,20 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
             failures: response.failures,
           }
           this.cachedProvidersMessage = message
-          this.cachedProvidersDirectory = this.settingsDirectory()
+          this.cachedProvidersDirectory = dir
           this.providersRetry = false
           this.postMessage(message)
           this.catalogRetry.update(unavailable)
         } catch (error) {
+          if (this.disposed || scope !== this.providerScope() || client !== this.client) return
           if (generation !== this.providersGeneration) {
             if (!this.providersQueued) return
             generation = this.providersGeneration
             continue
           }
           // A rejected fetch leaves nothing cached, so retry on the next connect.
-          if (!this.cachedProvidersMessage) this.providersRetry = true
+          this.providersRetry = true
+          if (!this.cachedProvidersMessage) this.postMessage({ type: "providersLoadFailed", scope })
           // Keep backing off while the last loaded Kilo catalog was unavailable.
           const last = this.cachedProvidersMessage as { kiloUnavailable?: boolean } | null
           this.catalogRetry.update(last?.kiloUnavailable === true)
@@ -3317,10 +3486,13 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   }
 
   private async handleProviderAction(msg: Record<string, unknown>): Promise<void> {
+    const client = this.client
+    const current = () => this.currentProviderScope(msg.scope) && this.client === client
+    if (!current()) return
     const rid = typeof msg.requestId === "string" ? msg.requestId : ""
     const pid = typeof msg.providerID === "string" ? msg.providerID : ""
     if (!rid || !pid) return
-    if (!this.client) {
+    if (!client || this.connectionState === "disconnected" || this.connectionState === "error") {
       const action =
         msg.type === "disconnectProvider"
           ? "disconnect"
@@ -3337,13 +3509,18 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       return
     }
     const ctx = buildActionContext(
-      this.client,
-      (m) => this.postMessage(m),
+      client,
+      (m) => current() && this.postMessage(m),
       getErrorMessage,
-      this.getWorkspaceDirectory(),
-      () => this.fetchAndSendProviders(),
+      this.providerDirectory(),
+      async () => {
+        if (current()) await this.fetchAndSendProviders()
+      },
+      current,
     )
     const set = (m: unknown) => {
+      if (!current()) return
+      this.cachedConfigDirectory = this.providerDirectory()
       this.cachedConfigMessage = m
       if (m && typeof m === "object" && "globalConfig" in m)
         this.cachedGlobalConfig = (m as { globalConfig?: Config }).globalConfig ?? null
@@ -3364,6 +3541,10 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       return saveCustomProviderAction(ctx, rid, pid, config, key, keyChanged, this.cachedConfigMessage, set)
   }
 
+  private currentProviderScope(scope: unknown): boolean {
+    return !this.disposed && !!this.providerDirectory() && scope === this.providerScope() && scope === this.providersScope
+  }
+
   private handleCustomProviderMessage(msg: Record<string, unknown>): boolean {
     if (msg.type === "testCustomProviderModel") {
       void this.handleTestCustomProviderModel(msg)
@@ -3378,9 +3559,11 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
   private async handleTestCustomProviderModel(msg: Record<string, unknown>): Promise<void> {
     const rid = typeof msg.requestId === "string" ? msg.requestId : ""
-    if (!rid) return
-    const reply = (result: import("./shared/custom-provider-probe").ProviderProbeResult) =>
+    if (!rid || !this.currentProviderScope(msg.scope)) return
+    const reply = (result: import("./shared/custom-provider-probe").ProviderProbeResult) => {
+      if (!this.currentProviderScope(msg.scope)) return
       this.postMessage({ type: "customProviderModelTested", requestId: rid, ...result })
+    }
     try {
       if (
         !isCustomProviderPackage(msg.npm) ||
@@ -3419,14 +3602,16 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private async handleFetchCustomProviderModels(msg: Record<string, unknown>): Promise<void> {
     const rid = typeof msg.requestId === "string" ? msg.requestId : ""
     const url = typeof msg.baseURL === "string" ? msg.baseURL : ""
-    if (!rid || !url) return
+    if (!rid || !url || !this.currentProviderScope(msg.scope)) return
     const key =
       typeof msg.apiKey === "string" ? msg.apiKey : resolveStoredKey(this.storedProviderKeys, msg.providerID, url)
     const headers = msg.headers && typeof msg.headers === "object" ? (msg.headers as Record<string, string>) : undefined
     try {
       const models = await fetchOpenAIModels({ baseURL: url, apiKey: key, headers })
+      if (!this.currentProviderScope(msg.scope)) return
       this.postMessage({ type: "customProviderModelsFetched", requestId: rid, models })
     } catch (err: unknown) {
+      if (!this.currentProviderScope(msg.scope)) return
       const message = err instanceof Error ? err.message : "Failed to fetch models"
       const auth = err instanceof FetchModelsError && err.auth
       this.postMessage({ type: "customProviderModelsFetched", requestId: rid, error: message, auth })
@@ -3951,7 +4136,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     const owner = this.owners.get(sessionID)?.dir ?? this.getWorkspaceDirectory(sessionID)
     if (status.type === "idle" && !sameDirectory(owner, dir)) return false
     this.mark(sessionID, dir)
-    this.aborts.observe(sessionID, status.type, dir)
+    this.trackAbort(sessionID, status.type, dir)
     return true
   }
 
@@ -4490,12 +4675,18 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     }
 
     this.pending++
+    const scope = this.providerScope()
     const dir = projectBinding?.directory ?? globalBinding?.directory ?? this.settingsDirectory()
     const completed: Array<"global" | "project"> = []
     let snapshot: ConfigSnapshot | undefined
 
     try {
       await this.connectionService.drainPendingPrompts()
+      if (scope !== this.providerScope()) {
+        this.pending--
+        void this.fetchAndSendConfig()
+        return
+      }
       if (hasGlobal) {
         const result = await this.client.config.overlayUpdate(
           {
@@ -4535,8 +4726,9 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         if (globalBinding) this.configBindings.consume(globalBinding.id)
         if (projectBinding) this.configBindings.consume(projectBinding.id)
       }
-      this.postConfigFailure(error, completed, snapshot, dir)
+      if (scope === this.providerScope()) this.postConfigFailure(error, completed, snapshot, dir)
       this.pending--
+      if (scope !== this.providerScope()) void this.fetchAndSendConfig()
       return
     }
     if (globalBinding) this.configBindings.consume(globalBinding.id)
@@ -4545,6 +4737,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     try {
       if (!snapshot) throw new Error("Config update returned no authoritative snapshot")
       const features = configFeatures(snapshot.effective, await serverFeatures(this.client, dir))
+      if (scope !== this.providerScope()) return
       // Issue bindings after async reads so a concurrent refresh cannot expire them before publication.
       const bindings = this.bindingsFor(dir, snapshot.targets)
       const global = snapshot.targets.global.raw as Config
@@ -4583,14 +4776,16 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         refreshSpeech ? this.fetchAndSendSpeechToTextModels() : Promise.resolve(),
       ]).catch((error) => console.error("[Dustcode] KiloProvider: Post-config refresh failed:", error))
     } catch (error) {
-      this.postConfigFailure(error, completed, snapshot, dir)
+      if (scope === this.providerScope()) this.postConfigFailure(error, completed, snapshot, dir)
     } finally {
       this.pending--
+      if (scope !== this.providerScope()) void this.fetchAndSendConfig()
     }
   }
   private async refreshConfig(type: "configLoaded" | "configUpdated", dir = this.settingsDirectory()) {
+    const scope = this.providerScope()
     const snapshot = await fetchSnapshot(this.client!, dir, () => this.configSettings())
-    if (dir !== this.settingsDirectory()) return
+    if (dir !== this.settingsDirectory() || scope !== this.providerScope()) return
     const bindings = this.bindingsFor(dir, snapshot.targets)
     const globalConfig = (snapshot.targets?.global.raw ?? snapshot.globalConfig) as Config
     const projectConfig = bindings.project ? (snapshot.targets?.project.raw as Config) : undefined
@@ -4750,45 +4945,51 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private closedDrafts = new Set<string>()
   private creatingDrafts = new Set<string>()
 
-  /** Abort controllers for active retry loops, keyed by session ID */
+  /** A raw session ID may have independent retry loops in different projects. */
   private retryAbortControllers = new Map<string, AbortController>()
   private retryWaits = new RetryWaits()
 
   private retryKey(sessionID: string, directory: string): string {
-    return `${directory}\u0000${sessionID}`
+    const dir = path.resolve(directory)
+    return `${process.platform === "win32" ? dir.toLowerCase() : dir}\u0000${sessionID}`
   }
 
   /** Execute an SDK call with visible exponential backoff for retryable HTTP errors. */
   private async withRetry(
-    fn: () => Promise<{ error?: unknown; response?: Response }>,
+    fn: (signal: AbortSignal) => Promise<{ error?: unknown; response?: Response }>,
     sid: string,
+    dir: string,
     messageID?: string,
-  ): Promise<void> {
+    project = this.writeProject(sid),
+  ): Promise<boolean> {
+    const key = this.retryKey(sid, dir)
     const abortController = new AbortController()
-    this.retryAbortControllers.set(sid, abortController)
+    this.retryAbortControllers.set(key, abortController)
+    const publish = (value: "idle" | "busy" | "retry", extra?: { attempt: number; next: number; message: string }) => {
+      if (this.matchesWriteDirectory(sid, dir))
+        this.postMessage({ type: "sessionStatus", sessionID: sid, status: value, ...extra })
+    }
 
     try {
       for (let attempt = 1; ; attempt++) {
-        if (abortController.signal.aborted) {
-          // User cancelled — return normally without triggering sendMessageFailed
-          return
-        }
+        if (abortController.signal.aborted || (attempt > 1 && !this.matchesWriteDirectory(sid, dir, project)))
+          return false
 
-        const result = await fn()
-        if (!result.error) return
-        if (this.confirmations.has(messageID)) return
+        const result = await fn(abortController.signal)
+        if (abortController.signal.aborted) return false
+        if (!result.error || this.confirmations.has(messageID)) return true
 
         const status = result.response?.status ?? 0
 
         // Non-retryable status codes fail immediately without retry
         if (!retryable(status)) {
-          this.postMessage({ type: "sessionStatus", sessionID: sid, status: "idle" })
+          publish("idle")
           throw result.error
         }
 
         // Stop retrying after MAX_RETRIES attempts
         if (attempt >= MAX_RETRIES) {
-          this.postMessage({ type: "sessionStatus", sessionID: sid, status: "idle" })
+          publish("idle")
           throw result.error
         }
 
@@ -4796,33 +4997,33 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         console.log(`[Dustcode] KiloProvider: Retry on ${status}, attempt ${attempt}/${MAX_RETRIES}, delay ${delay}ms`)
 
         const info = { attempt, next: Date.now() + delay }
-        const directory = this.routeSessionDirectory(sid)
-        if (directory === null) return
-        const dir = directory ?? this.getWorkspaceDirectory(sid)
-        await this.retryWaits.wait(this.retryKey(sid, dir), info, abortController.signal, () =>
-          this.postMessage({
-            type: "sessionStatus",
-            sessionID: sid,
-            status: "retry",
-            attempt,
-            message: `Error (${status}). Retrying...`,
-            next: info.next,
-          }),
+        if (!this.matchesWriteDirectory(sid, dir, project)) return false
+        await this.retryWaits.wait(key, info, abortController.signal, () =>
+          publish("retry", { ...info, message: `Error (${status}). Retrying...` }),
         )
-        if (this.confirmations.has(messageID)) return
-        if (!abortController.signal.aborted) this.postMessage({ type: "sessionStatus", sessionID: sid, status: "busy" })
+        if (abortController.signal.aborted) return false
+        if (this.confirmations.has(messageID)) return true
+        publish("busy")
       }
+    } catch (error) {
+      if (abortController.signal.aborted) return false
+      throw error
     } finally {
-      this.retryAbortControllers.delete(sid)
+      if (this.retryAbortControllers.get(key) === abortController) this.retryAbortControllers.delete(key)
     }
   }
 
   /** Cancel an active retry loop for a session */
-  private cancelRetry(sid: string): void {
-    const controller = this.retryAbortControllers.get(sid)
-    if (controller) {
+  private cancelRetry(sid: string, dir?: string): void {
+    // A refused Stop can still cancel this tab's own loop, never an unqualified manager entry.
+    const bound = dir ?? this.opts.nativeSessionScope?.directory ??
+      (!this.opts.routeService && this.opts.nativeSessionTab?.sessionID === sid ? this.sessionDirectories.get(sid) : undefined)
+    if (!bound) return
+    const controller = this.retryAbortControllers.get(this.retryKey(sid, bound))
+    if (controller && !controller.signal.aborted) {
       controller.abort()
-      this.postMessage({ type: "sessionStatus", sessionID: sid, status: "idle" })
+      if (dir && this.matchesWriteDirectory(sid, dir))
+        this.postMessage({ type: "sessionStatus", sessionID: sid, status: "idle" })
     }
   }
 
@@ -5227,6 +5428,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
                 snapshotInitialization: this.opts.snapshotInitialization,
               }),
             sid,
+            dir,
             messageID,
           ),
         )
@@ -5320,7 +5522,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         })
       const dispatch = () =>
         runWithMessageConfirmation(this.confirmations, messageID, "KiloProvider: Command request", async () => {
-          if (command !== "goal") return this.withRetry(send, sid, messageID)
+          if (command !== "goal") return this.withRetry(send, sid, dir, messageID)
           const result = await send()
           if (result.error) throw result.error
           if (args.trim()) return
@@ -5377,15 +5579,31 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       this.closedDrafts.add(draft)
       if (sid) targets.add(sid)
     }
-    await Promise.all([...targets].map((sid) => this.stopSession(sid)))
+    await Promise.all(
+      [...targets].map(async (sid) => {
+        let dir: string
+        try {
+          dir = this.writeDirectory(sid)
+        } catch {
+          this.cancelRetry(sid)
+          return // Close sweeps silently skip sessions whose placement is no longer known.
+        }
+        this.cancelRetry(sid, dir)
+        await this.stopSession(sid, dir)
+      }),
+    )
   }
 
-  private stopSession(sid: string, scope?: "session" | "tree", strict = false): Promise<boolean> {
-    this.cancelRetry(sid)
-    const client = this.client
+  private stopSession(
+    sid: string,
+    dir: string,
+    scope?: "session" | "tree",
+    strict = false,
+    client = this.client,
+  ): Promise<boolean> {
     if (!client) return Promise.resolve(false)
-    const dir = this.getWorkspaceDirectory(sid)
-    this.aborts.preserve(sid, this.sessionStatusMap.get(sid), dir)
+    const routes = this.opts.nativeSessionScope?.routes ?? this.opts.routeService
+    if (!routes?.isSessionAmbiguous(sid)) this.aborts.preserve(sid, this.sessionStatusMap.get(sid), dir)
     return this.aborts.stop(
       client,
       sid,
@@ -5393,15 +5611,22 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       (dir, action) => this.connectionService.runExplicitAbort(sid, dir, action),
       scope,
       strict,
+      strict || !!(this.opts.routeService || this.opts.nativeSessionScope),
     )
+  }
+
+  private trackAbort(sid: string, status: SessionStatus["type"], dir?: string): void {
+    if (!dir || dir === "global") return
+    const owner = this.routeSessionDirectory(sid)
+    if (owner === null) return
+    const known = owner ?? this.getSessionDirectory(sid, this.currentSession?.id === sid ? this.currentSession : undefined)
+    if (status === "idle" || sameDirectory(known, dir)) this.aborts.observe(sid, status, dir)
   }
 
   private async handleRetrySession(input: RetrySessionRequest): Promise<void> {
     const result = { type: "sessionRetryResult", sessionID: input.sessionID, requestID: input.requestID } as const
     try {
-      const routed = this.routeSessionDirectory(input.sessionID)
-      if (routed === null) throw new Error("This session is ambiguous across projects")
-      const directory = routed ?? this.getWorkspaceDirectory(input.sessionID)
+      const directory = this.writeDirectory(input.sessionID)
       if (this.retryWaits.retry(this.retryKey(input.sessionID, directory), input)) {
         this.postMessage({ ...result, accepted: true })
         return
@@ -5448,9 +5673,19 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     }
   }
 
-  private async handleAbort(sessionID?: string, scope?: "session" | "tree"): Promise<void> {
-    const sid = sessionID || this.currentSession?.id
-    if (!sid || !(await this.stopSession(sid, scope))) return
+  private async handleAbort(sessionID?: string, scope?: "session" | "tree", project?: string): Promise<void> {
+    const sid = sessionID || this.contextSessionID || this.currentSession?.id
+    if (!sid) return
+    let dir: string
+    try {
+      dir = this.writeDirectory(sid, project)
+    } catch (error) {
+      this.cancelRetry(sid)
+      this.postMessage({ type: "error", message: getErrorMessage(error), sessionID: sid })
+      return
+    }
+    this.cancelRetry(sid, dir)
+    if (!(await this.stopSession(sid, dir, scope)) || !this.matchesWriteDirectory(sid, dir)) return
     this.mark(sid)
     this.publish(sid, { type: "idle" })
   }
@@ -5459,23 +5694,24 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     sessionID: string,
     messageID: string,
     partID?: string,
-    strict = false,
+    target?: { client: KiloClient; dir: string },
+    project?: string,
   ): Promise<Session> {
-    if (!this.client) throw new Error("Not connected to CLI backend")
-    const dir = this.getWorkspaceDirectory(sessionID)
-    const { data, error } = await this.client.session.revert({ sessionID, messageID, partID, directory: dir })
+    const { client, dir } = target ?? this.checkpointTarget(sessionID, project)
+    const { data, error } = await client.session.revert({ sessionID, messageID, partID, directory: dir })
     if (error) {
       console.error("[Dustcode] KiloProvider: Failed to revert session:", error)
-      this.postMessage({
-        type: "error",
-        message: getErrorMessage(error),
-        code: REVERT_ERROR_CODE,
-        sessionID,
-      })
+      if (!target)
+        this.postMessage({
+          type: "error",
+          message: getErrorMessage(error),
+          code: REVERT_ERROR_CODE,
+          sessionID,
+        })
       throw error
     }
     if (!data) throw new Error("Revert returned no session")
-    if (strict && (data.revert?.messageID !== messageID || data.revert.partID !== partID)) {
+    if (target && (data.revert?.messageID !== messageID || data.revert.partID !== partID)) {
       throw new Error("The historical prompt is no longer available to revert")
     }
     this.refreshes.set(sessionID, (this.refreshes.get(sessionID) ?? 0) + 1)
@@ -5484,10 +5720,9 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     return data
   }
 
-  private async handleUnrevertSession(sessionID: string): Promise<void> {
-    if (!this.client) return
-    const dir = this.getWorkspaceDirectory(sessionID)
-    const { data, error } = await this.client.session.unrevert({ sessionID, directory: dir })
+  private async handleUnrevertSession(sessionID: string, project?: string): Promise<void> {
+    const { client, dir } = this.checkpointTarget(sessionID, project)
+    const { data, error } = await client.session.unrevert({ sessionID, directory: dir })
     if (error) {
       console.error("[Dustcode] KiloProvider: Failed to unrevert session:", error)
       this.postMessage({
@@ -5507,16 +5742,8 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   /**
    * Handle compact (context summarization) request from the webview.
    */
-  private async handleCompact(sessionID?: string, providerID?: string, modelID?: string): Promise<void> {
-    if (!this.client) {
-      this.postMessage({
-        type: "error",
-        message: "Not connected to CLI backend",
-      })
-      return
-    }
-
-    const target = sessionID || this.currentSession?.id
+  private async handleCompact(sessionID?: string, providerID?: string, modelID?: string, project?: string): Promise<void> {
+    const target = sessionID || this.contextSessionID || this.currentSession?.id
     if (!target) {
       console.error("[Dustcode] KiloProvider: No sessionID for compact")
       return
@@ -5532,9 +5759,9 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     }
 
     try {
-      const workspaceDir = this.getWorkspaceDirectory(target)
-      await this.client.session.summarize(
-        { sessionID: target, directory: workspaceDir, providerID, modelID },
+      const directory = this.writeDirectory(target, project)
+      await this.requireClient().session.summarize(
+        { sessionID: target, directory, providerID, modelID },
         { throwOnError: true },
       )
     } catch (error) {
@@ -5549,6 +5776,10 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   // Permission + question handlers extracted to kilo-provider/handlers/permission.ts and question.ts
 
   private get permissionCtx(): PermissionContext {
+    return this.permissionContext()
+  }
+
+  private permissionContext(project = this.opts.projectQualifier?.()?.projectId ?? ""): PermissionContext {
     return {
       client: this.client,
       currentSessionId: this.currentSession?.id,
@@ -5561,6 +5792,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       recordPermissionDirectory: (id, dir, sid) => this.connectionService.recordPermissionDirectory(id, dir, sid),
       getPermissionDirectory: (id) => this.connectionService.getPermissionDirectory(id),
       getPermissionSession: (id) => this.connectionService.getPermissionSession(id),
+      allowsRequest: (sid, dir) => this.allowsRequest(sid, dir, project),
       clearPermissionDirectory: (id) => this.connectionService.clearPermissionDirectory(id),
       getPermissionRevision: () => this.connectionService.getPermissionRevision(),
       prunePermissionDirectories: (active, dirs) => this.connectionService.prunePermissionDirectories(active, dirs),
@@ -5571,6 +5803,10 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   }
 
   private get questionCtx() {
+    return this.questionContext()
+  }
+
+  private questionContext(project = this.opts.projectQualifier?.()?.projectId ?? "") {
     return {
       client: this.client,
       currentSessionId: this.currentSession?.id,
@@ -5579,8 +5815,11 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       extraDirectories: this.opts.nativeSessionScope ? undefined : this.opts.worktreeDirectories,
       postMessage: (msg: unknown) => this.postMessage(msg),
       getWorkspaceDirectory: (sid?: string) => this.getWorkspaceDirectory(sid),
-      recordQuestionDirectory: (id: string, dir: string) => this.connectionService.recordQuestionDirectory(id, dir),
+      recordQuestionDirectory: (id: string, dir: string, sid: string) =>
+        this.connectionService.recordQuestionDirectory(id, dir, sid),
       getQuestionDirectory: (id: string) => this.connectionService.getQuestionDirectory(id),
+      getQuestionSession: (id: string) => this.connectionService.getQuestionSession(id),
+      allowsRequest: (sid: string, dir: string) => this.allowsRequest(sid, dir, project),
       clearQuestionDirectory: (id: string) => this.connectionService.clearQuestionDirectory(id),
       getQuestionRevision: () => this.connectionService.getQuestionRevision(),
       pruneQuestionDirectories: (active: Set<string>, dirs: Set<string>) =>
@@ -5621,7 +5860,11 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       getWorkspaceDirectory: () => this.getWorkspaceDirectory(),
       disposeGlobal: () => this.disposeGlobal(),
       invalidateProviderUsage: () => this.invalidateProviderUsage(),
-      invalidateProviders: () => this.invalidateProviders(),
+      invalidateProviders: () => {
+        const client = this.client
+        if (client) invalidateProviderData(client)
+        this.invalidateProviders()
+      },
       fetchAndSendProviders: () => this.fetchAndSendProviders(),
       fetchAndSendAgents: () => this.fetchAndSendAgents(),
       fetchAndSendSpeechToTextModels: () => this.fetchAndSendSpeechToTextModels(),
@@ -6042,7 +6285,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       if (this.removedSessionIds.has(sid)) return
       const status = event.properties.status
       this.mark(sid, directory)
-      this.aborts.observe(sid, status.type, directory)
+      this.trackAbort(sid, status.type, directory)
       this.publish(sid, status)
       return
     }
@@ -6070,6 +6313,19 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     }
 
     const sessionID = this.resolveEventSessionId(event)
+    if (event.type === "session.deleted" && sessionID && (this.opts.routeService || this.opts.nativeSessionScope)) {
+      const scope = this.opts.nativeSessionScope
+      const dir = directory || event.properties.info.directory
+      const project = scope
+        ? sameDirectory(scope.directory, dir)
+          ? scope.projectId
+          : undefined
+        : this.opts.routeService?.trySessionProject(sessionID, (route) => sameDirectory(route, dir))
+      if (!project) return
+      if (scope || project === this.writeProject(sessionID)) this.pruneDeletedSession(sessionID, dir)
+      this.postMessage({ type: "sessionDeleted", sessionID, projectId: project })
+      return
+    }
 
     // Events without sessionID (server.connected, server.heartbeat, indexing.status) → always forward
     // Events with sessionID → only forward if this webview tracks that session
@@ -6112,7 +6368,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       const props = event.properties as Record<string, unknown> | null
       const dir = typeof props?.directory === "string" ? props.directory : undefined
       if (dir) for (const sid of this.aborts.dispose(dir)) this.sessionStatusMap.set(sid, "idle")
-      if (dir && !sameDirectory(dir, this.getWorkspaceDirectory())) return
+      if (dir && !sameDirectory(dir, this.providerDirectory())) return
       void this.reloadAfterAuthChange().finally(() => this.postMessage({ type: "agentBehaviourInvalidated" }))
       return
     }
@@ -6189,7 +6445,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     // prefilter lets session.deleted through without re-tracking, and the
     // handleEvent guard does the same — this is the matching prune.
     if (event.type === "session.deleted" && sessionID) {
-      this.pruneDeletedSession(sessionID)
+      this.pruneDeletedSession(sessionID, directory)
     }
 
     if (!isLegacySyncEvent(event)) {
@@ -6208,11 +6464,15 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
     if (event.type === "permission.asked") {
       this.streams.flush(sessionID)
-      void sendPermissionRequest(
-        this.permissionCtx,
-        event.properties,
-        directory ?? this.getWorkspaceDirectory(event.properties.sessionID),
-      )
+      const { id, sessionID: sid } = event.properties
+      const origin = this.connectionService.getPermissionDirectory(id)
+      const proven =
+        origin &&
+        directory &&
+        sameDirectory(origin, directory) &&
+        this.connectionService.getPermissionSession(id) === sid
+      void sendPermissionRequest(this.permissionCtx, event.properties, proven ? origin : undefined)
+      if (!proven) this.recoverPendingPrompts()
       return
     }
 
@@ -6503,6 +6763,22 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     })
   }
 
+  private attachmentDirectory(id?: string): string {
+    if (id) {
+      const route = this.routeSessionDirectory(id)
+      if (route === null) return ""
+      const dir = route ?? this.sessionDirectories.get(id)
+      if (dir) return dir
+      if (this.opts.routeService) return ""
+    }
+    return (
+      this.opts.nativeSessionScope?.directory ??
+      this.opts.rootDirectory?.() ??
+      vscode.workspace.workspaceFolders?.at(0)?.uri.fsPath ??
+      ""
+    )
+  }
+
   private getSessionDirectory(sessionId: string, session?: Session): string {
     if (this.opts.nativeSessionScope) return this.getWorkspaceDirectory(sessionId)
     const routed = this.routeSessionDirectory(sessionId)
@@ -6553,6 +6829,101 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       return null
     }
     return undefined
+  }
+
+  private writeProject(id?: string): string {
+    const routes = this.opts.routeService
+    if (!id || !routes || this.opts.nativeSessionScope) return ""
+    const project = this.opts.projectQualifier?.()?.projectId
+    if (project && routes.trySessionDirectoryFor({ projectId: project, sessionId: id })) return project
+    return routes.trySessionProject(id) ?? ""
+  }
+
+  private writeDirectory(id: string, project = this.writeProject(id)): string {
+    if (this.disposed) throw new Error("This conversation is closed.")
+    const tab = this.opts.nativeSessionTab
+    if (tab?.unavailable || this.unavailable === id)
+      throw new Error("This conversation's saved working directory is unavailable.")
+    const dir = this.writeRoute(id, project)
+    if (dir) return dir
+    const known =
+      this.sessionDirectories.get(id) ?? (this.currentSession?.id === id ? this.currentSession.directory : undefined)
+    if (
+      tab?.restore &&
+      tab.context &&
+      tab.sessionID === id &&
+      (!known || !statSync(known, { throwIfNoEntry: false })?.isDirectory())
+    )
+      throw new Error("This conversation's saved working directory is unavailable.")
+    const folders = vscode.workspace.workspaceFolders
+    const binding = known ?? this.opts.rootDirectory?.() ?? (folders?.length === 1 ? folders.at(0)?.uri.fsPath : undefined)
+    if (binding && path.isAbsolute(binding)) return binding
+    throw new Error("This conversation's working directory could not be verified. Reopen the conversation and try again.")
+  }
+
+  private matchesWriteDirectory(id: string, dir: string, project?: string): boolean {
+    try {
+      return sameDirectory(this.writeDirectory(id, project), dir)
+    } catch {
+      return false
+    }
+  }
+
+  private writeRoute(id: string, project?: string, seen = new Set<string>()): string | undefined {
+    const scope = this.opts.nativeSessionScope
+    const routes = scope?.routes ?? this.opts.routeService
+    if (!routes) return undefined
+    if (!seen.has(id)) {
+      seen.add(id)
+      scope?.validate()
+      const qualifier = scope?.projectId ?? project
+      const exact = qualifier ? routes.trySessionDirectoryFor({ projectId: qualifier, sessionId: id }) : undefined
+      if (exact) {
+        if (scope) this.validateScope(id, false)
+        return exact
+      }
+      const child = project || routes.isSessionAmbiguous(id) ? undefined : this.inherited.get(id)
+      if (child) {
+        const parent = this.writeRoute(child.parent, child.project, seen)
+        if (parent && sameDirectory(parent, child.dir)) return parent
+      }
+    }
+    throw new Error(
+      "This conversation's project or working directory could not be verified. Reopen the conversation and try again.",
+    )
+  }
+
+  private requireClient(): KiloClient {
+    const client = this.connectionService.getClient()
+    if (!client) throw new Error("Not connected to CLI backend")
+    return client
+  }
+
+  private allowsRequest(sid: string, dir: string, project = this.opts.projectQualifier?.()?.projectId): boolean {
+    if (!path.isAbsolute(dir) || this.disposed || this.opts.nativeSessionTab?.unavailable || this.unavailable === sid)
+      return false
+    if (this.opts.nativeSessionScope || this.opts.nativeSessionTab?.restore) {
+      try {
+        return sameDirectory(this.writeDirectory(sid, project), dir)
+      } catch {
+        return false
+      }
+    }
+    const routes = this.opts.routeService
+    const route =
+      (project && routes?.trySessionDirectoryFor({ projectId: project, sessionId: sid })) ||
+      routes?.trySessionDirectory(sid)
+    return !route || sameDirectory(dir, route)
+  }
+
+  private checkpointTarget(id: string, project?: string) {
+    try {
+      const dir = this.writeDirectory(id, project)
+      return { dir, client: this.requireClient() }
+    } catch (error) {
+      this.postMessage({ type: "error", message: getErrorMessage(error), code: REVERT_ERROR_CODE, sessionID: id })
+      throw error
+    }
   }
 
   private isCurrentProjectDirectory(directory: string): boolean {
@@ -6732,9 +7103,12 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     if (this.isWebviewReady) this.postMessage({ type: "nativeSessionContext", sessionID: sessionId, context })
   }
 
-  private noteFollowup(answers: string[][], sessionID?: string) {
-    const dir = this.getWorkspaceDirectory(sessionID)
-    this.pendingFollowup = recordFollowup({ answers, dir, now: Date.now() }) ?? null
+  private noteFollowup(answers: string[][], dir: string) {
+    const pending = recordFollowup({ answers, dir, now: Date.now() })
+    if (pending) this.pendingFollowup = pending
+    return () => {
+      if (this.pendingFollowup === pending) this.pendingFollowup = null
+    }
   }
 
   private matchesPendingFollowup(session: Session) {
@@ -6909,6 +7283,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.removedSessionIds.clear()
     this.openSessionIds.clear()
     this.syncedChildSessions.clear()
+    this.inherited.clear()
     this.inspectorSessionIds.clear()
     this.draftSessions.clear()
     this.sessionDirectories.clear()

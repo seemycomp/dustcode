@@ -1,3 +1,4 @@
+import "@opencode-ai/core/plugin/internal" // kilocode_change - initialize the provider registry before the plugin
 import { AISDK } from "@opencode-ai/core/aisdk"
 import type { LanguageModelV3 } from "@ai-sdk/provider"
 import { describe, expect } from "bun:test"
@@ -170,7 +171,7 @@ describe("GoogleVertexAnthropicPlugin", () => {
           api: { id: ModelV2.ID.make("claude-sonnet-4-5"), type: "aisdk", package: "test-provider" },
         }),
         package: "@ai-sdk/google-vertex/anthropic",
-        options: { name: "google-vertex", project: "project", location: "eu" },
+        options: { name: "google-vertex", project: "project", location: " EU ", baseURL: " " }, // kilocode_change
       })
       expect(result.sdk.languageModel("claude-sonnet-4-5").config.baseURL).toBe(
         "https://aiplatform.eu.rep.googleapis.com/v1/projects/project/locations/eu/publishers/anthropic/models",
@@ -189,7 +190,14 @@ describe("GoogleVertexAnthropicPlugin", () => {
           api: { id: ModelV2.ID.make("claude-sonnet-4-5"), type: "aisdk", package: "test-provider" },
         }),
         package: "@ai-sdk/google-vertex/anthropic",
-        options: { name: "google-vertex", project: "project", location: "eu", baseURL: "https://proxy.example/v1" },
+        // kilocode_change start
+        options: {
+          name: "google-vertex",
+          project: "project",
+          location: "not a region",
+          baseURL: "https://proxy.example/v1",
+        },
+        // kilocode_change end
       })
       expect(result.sdk.languageModel("claude-sonnet-4-5").config.baseURL).toBe("https://proxy.example/v1")
     }),

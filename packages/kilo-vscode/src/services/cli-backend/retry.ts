@@ -18,7 +18,7 @@ const TRANSIENT = [
 // merely contain the word stay fatal.
 const TRANSIENT_EXACT = ["terminated"]
 
-function transient(error: unknown): boolean {
+export function transient(error: unknown): boolean {
   if (!error) return false
   const msg = String(error instanceof Error ? error.message : error)
     .toLowerCase()

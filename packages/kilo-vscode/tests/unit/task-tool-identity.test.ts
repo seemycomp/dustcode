@@ -7,7 +7,7 @@ describe("task tool index identity", () => {
   it("preserves a rendered child tool row across status updates", () => {
     const result = Bun.spawnSync(
       [
-        "bun",
+        process.execPath,
         "--conditions=browser",
         "-e",
         `

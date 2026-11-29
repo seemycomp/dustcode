@@ -1,4 +1,5 @@
 import * as vscode from "vscode"
+import { isAbsolute } from "node:path"
 import { ServerManager } from "./server-manager"
 import { createKiloClient, type EventSessionTurnClose, type KiloClient } from "@kilocode/sdk/v2/client"
 import { SdkSSEAdapter, type SSEPayload } from "./sdk-sse-adapter"
@@ -7,6 +8,7 @@ import { createDuplicateEventFilter, resolveEventSessionId as resolveEventSessio
 import { SandboxPreference } from "../sandbox-preference"
 import { ExplicitAbortState } from "./explicit-abort"
 import type { PermissionResponseResult } from "../../kilo-provider/handlers/permission-handler"
+import { invalidateProviderData } from "../../provider-actions"
 
 export type ConnectionState = "connecting" | "connected" | "disconnected" | "error"
 type SSEEventListener = (event: SSEPayload, directory?: string) => void
@@ -21,6 +23,12 @@ type ModelSelectorExpandedListener = (value: boolean) => void
 type ClearPendingPromptsListener = () => void
 type DirectoryProvider = () => string[]
 const DRAIN_CONCURRENCY = 4
+const PROVIDER_INVALIDATIONS = new Set<string>([
+  "global.disposed",
+  "server.instance.disposed",
+  "global.config.updated",
+  "models-dev.refreshed",
+])
 
 async function parallel(items: string[], fn: (item: string) => Promise<void>): Promise<void> {
   let next = 0
@@ -119,6 +127,7 @@ export class KiloConnectionService {
     string,
     {
       sessionID: string
+      directory?: string
       promise?: Promise<PermissionResponseResult>
       result?: PermissionResponseResult
       expires: number
@@ -127,6 +136,7 @@ export class KiloConnectionService {
   >()
   private permissionRevision = 0
   private readonly questionDirectories: Map<string, string> = new Map()
+  private readonly questionSessions = new Map<string, string>()
   private questionRevision = 0
 
   /**
@@ -362,14 +372,18 @@ export class KiloConnectionService {
    * prune can temporarily release a live child, so its route and response claim
    * must remain available to another provider.
    */
-  clearPermissionSession(sessionID: string): void {
+  clearPermissionSession(sessionID: string, directory?: string): void {
     for (const [id, sid] of this.permissionSessions) {
-      if (sid !== sessionID) continue
+      if (sid !== sessionID || (directory && this.permissionDirectories.get(id) !== directory)) continue
       this.permissionSessions.delete(id)
       this.permissionDirectories.delete(id)
       this.permissionRevision += 1
     }
-    this.clearPermissionResponsesForSession(sessionID)
+    this.clearPermissionResponsesForSession(sessionID, directory)
+    for (const [id, sid] of this.questionSessions) {
+      if (sid === sessionID && (!directory || this.questionDirectories.get(id) === directory))
+        this.clearQuestionDirectory(id)
+    }
   }
 
   /**
@@ -384,12 +398,12 @@ export class KiloConnectionService {
     )
   }
 
-  recordPermissionDirectory(requestID: string, directory: string, sessionID?: string): void {
-    if (!requestID || !directory) {
+  recordPermissionDirectory(requestID: string, directory: string, sessionID: string): void {
+    if (!requestID || !isAbsolute(directory) || !sessionID) {
       return
     }
     this.permissionDirectories.set(requestID, directory)
-    if (sessionID) this.permissionSessions.set(requestID, sessionID)
+    this.permissionSessions.set(requestID, sessionID)
   }
 
   getPermissionDirectory(requestID: string): string | undefined {
@@ -429,20 +443,24 @@ export class KiloConnectionService {
     requestID: string,
     sessionID: string,
     action: () => Promise<PermissionResponseResult>,
+    directory = this.getPermissionDirectory(requestID),
   ): Promise<PermissionResponseResult> {
     this.prunePermissionResponses()
     const current = this.permissionResponses.get(requestID)
+    if (current && (current.sessionID !== sessionID || current.directory !== directory))
+      return Promise.resolve({ kind: "error" })
     if (current?.promise) return current.promise
     if (current?.result) return Promise.resolve(current.result)
 
     const promise = Promise.resolve().then(action)
     const record: {
       sessionID: string
+      directory?: string
       promise?: Promise<PermissionResponseResult>
       result?: PermissionResponseResult
       expires: number
       discard?: boolean
-    } = { sessionID, promise, expires: Number.POSITIVE_INFINITY }
+    } = { sessionID, directory, promise, expires: Number.POSITIVE_INFINITY }
     this.permissionResponses.set(requestID, record)
     void promise.then(
       (result) => {
@@ -478,9 +496,9 @@ export class KiloConnectionService {
 
   // Preserve in-flight claims until their action settles; dropping one here can
   // let a duplicate caller start a second backend response sequence.
-  clearPermissionResponsesForSession(sessionID: string): void {
+  clearPermissionResponsesForSession(sessionID: string, directory?: string): void {
     for (const [id, record] of this.permissionResponses) {
-      if (record.sessionID !== sessionID) continue
+      if (record.sessionID !== sessionID || (directory && record.directory !== directory)) continue
       if (record.promise) record.discard = true
       else this.permissionResponses.delete(id)
     }
@@ -498,19 +516,25 @@ export class KiloConnectionService {
     }
   }
 
-  recordQuestionDirectory(requestID: string, directory: string): void {
-    if (!requestID || !directory) {
+  recordQuestionDirectory(requestID: string, directory: string, sessionID: string): void {
+    if (!requestID || !isAbsolute(directory) || !sessionID) {
       return
     }
     this.questionDirectories.set(requestID, directory)
+    this.questionSessions.set(requestID, sessionID)
   }
 
   getQuestionDirectory(requestID: string): string | undefined {
     return this.questionDirectories.get(requestID)
   }
 
+  getQuestionSession(requestID: string): string | undefined {
+    return this.questionSessions.get(requestID)
+  }
+
   clearQuestionDirectory(requestID: string): void {
     this.questionDirectories.delete(requestID)
+    this.questionSessions.delete(requestID)
     // A resolved request must invalidate an in-flight recovery scan so stale list data cannot repost it.
     this.questionRevision += 1
   }
@@ -524,6 +548,7 @@ export class KiloConnectionService {
     for (const [id, dir] of this.questionDirectories) {
       if (active.has(id) || !dirs.has(dir)) continue
       this.questionDirectories.delete(id)
+      this.questionSessions.delete(id)
     }
     if (this.questionDirectories.size !== size) this.questionRevision += 1
   }
@@ -848,6 +873,7 @@ export class KiloConnectionService {
     this.permissionResponses.clear()
     this.permissionRevision += 1
     this.questionDirectories.clear()
+    this.questionSessions.clear()
     this.questionRevision += 1
     if (this.client?.session?.viewed) {
       void this.client.session
@@ -878,6 +904,7 @@ export class KiloConnectionService {
   }
 
   private setState(state: ConnectionState, error?: Error): void {
+    if (this.client && this.state === "connected" && state !== "connected") invalidateProviderData(this.client)
     this.state = state
     this.error = state === "error" ? (error ?? this.error) : null
     for (const listener of this.stateListeners) {
@@ -946,6 +973,7 @@ export class KiloConnectionService {
     this.permissionResponses.clear()
     this.permissionRevision += 1
     this.questionDirectories.clear()
+    this.questionSessions.clear()
     this.questionRevision += 1
   }
 
@@ -999,6 +1027,7 @@ export class KiloConnectionService {
       if (this.sseClient !== sse) return
       // EventV2Bridge also emits these durable compatibility envelopes after their normal live events.
       if (duplicateEvent(event)) return
+      if (PROVIDER_INVALIDATIONS.has(event.type)) invalidateProviderData(client)
       this.broadcast(event, directory)
     })
 
@@ -1094,7 +1123,7 @@ export class KiloConnectionService {
   }
 
   private handlePermissionEvent(event: SSEPayload, directory?: string): void {
-    if (event.type === "permission.asked" && directory) {
+    if (event.type === "permission.asked" && directory && isAbsolute(directory)) {
       this.permissionRevision += 1
       this.recordPermissionDirectory(event.properties.id, directory, event.properties.sessionID)
       return
@@ -1105,9 +1134,9 @@ export class KiloConnectionService {
   }
 
   private handleQuestionEvent(event: SSEPayload, directory?: string): void {
-    if (event.type === "question.asked" && directory) {
+    if (event.type === "question.asked" && directory && isAbsolute(directory)) {
       this.questionRevision += 1
-      this.recordQuestionDirectory(event.properties.id, directory)
+      this.recordQuestionDirectory(event.properties.id, directory, event.properties.sessionID)
       return
     }
     if (event.type === "question.replied" || event.type === "question.rejected") {

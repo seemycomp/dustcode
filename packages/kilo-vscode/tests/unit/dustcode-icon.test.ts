@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test"
+import { beforeAll, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
 const root = new URL("../../", import.meta.url)
@@ -15,7 +16,11 @@ describe("Dustcode icon", () => {
     expect(image.readUInt32BE(16)).toBe(512)
     expect(image.readUInt32BE(20)).toBe(512)
     expect(manifest.icon).toBe(asset)
-    expect(manifest.contributes.viewsContainers.activitybar[0].icon).toBe(asset)
+    const activity = manifest.contributes.viewsContainers.activitybar.find(
+      (view: { id: string }) => view.id === "dustcode-ActivityBar",
+    )
+    expect(activity?.icon).toBe("assets/icons/dustcode-activity.svg")
+    expect(await Bun.file(new URL(activity.icon, root)).exists()).toBe(true)
     for (const id of ["dustcode.openInTab", "dustcode.generateCommitMessage"]) {
       expect(manifest.contributes.commands.find((command: { command: string }) => command.command === id)?.icon).toBe(
         asset,
@@ -24,12 +29,19 @@ describe("Dustcode icon", () => {
     expect(manifest.contributes.icons["dustcode-logo"].default).toBe("code")
   })
 
-  test("uses the new icon for branded editor panels", async () => {
-    for await (const path of new Bun.Glob("src/**/*.ts").scan(fileURLToPath(root))) {
-      const text = await Bun.file(new URL(path, root)).text()
-      if (!text.includes("panel.iconPath =")) continue
-      expect(text).not.toMatch(/kilo-(light|dark)\.svg/)
-      expect(text).toContain('"dustcode.png"')
+  const panels = new Map<string, string>()
+  beforeAll(() => {
+    for (const path of new Bun.Glob("src/**/*.ts").scanSync(fileURLToPath(root))) {
+      const text = readFileSync(new URL(path, root), "utf8")
+      if (text.includes("panel.iconPath =")) panels.set(path, text)
+    }
+  }, 60_000)
+
+  test("uses the new icon for branded editor panels", () => {
+    expect(panels.size).toBeGreaterThan(0)
+    for (const [path, text] of panels) {
+      expect(text, path).not.toMatch(/kilo-(light|dark)\.svg/)
+      expect(text, path).toContain('"dustcode.png"')
     }
   })
 

@@ -34,9 +34,10 @@ export class SessionAbort {
     run?: (dir: string, action: () => Promise<void>) => Promise<void>,
     scope?: "session" | "tree",
     strict = false,
+    pinned = false,
   ) {
-    const known = this.active.has(sessionID)
-    const dirs = [...(this.active.get(sessionID) ?? [])]
+    const dirs = [...(this.active.get(sessionID) ?? [])].filter((dir) => !pinned || sameDirectory(dir, fallback))
+    const known = dirs.length > 0
     if (!dirs.some((dir) => sameDirectory(dir, fallback))) dirs.push(fallback)
     const results = await Promise.allSettled(
       dirs.map((dir) => {
@@ -52,7 +53,7 @@ export class SessionAbort {
       if (strict) throw failures[0]?.error
       return false
     }
-    if (known) this.active.delete(sessionID)
+    if (known) for (const dir of dirs) this.observe(sessionID, "idle", dir)
     return known
   }
 

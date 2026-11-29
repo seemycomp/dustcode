@@ -100,7 +100,7 @@ async function withNestedRepo(run: (root: string) => Promise<void>): Promise<voi
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-nested-repo-"))
   const root = path.join(base, "frontend")
   await fs.mkdir(root)
-  const result = Bun.spawnSync({ cmd: ["git", "init"], cwd: root, stdout: "pipe", stderr: "pipe" })
+  const result = Bun.spawnSync({ cmd: [binary, "init"], cwd: root, stdout: "pipe", stderr: "pipe" })
   if (result.exitCode !== 0) throw new Error(Buffer.from(result.stderr).toString())
   try {
     await run(root)
@@ -115,6 +115,7 @@ type ProviderInternals = {
   _getHtmlForWebview: () => string
   onBeforeMessage: unknown
   handleProviderAction: (message: Record<string, unknown>) => Promise<void>
+  fetchAndSendProviders: () => Promise<void>
   connectionState: "connecting" | "connected" | "disconnected" | "error"
   initConnectionPromise: Promise<void> | null
   isWebviewReady: boolean
@@ -126,6 +127,7 @@ type ProviderInternals = {
   checkpoints: Map<string, Promise<void>>
   sessionStatusMap: Map<string, string>
   retryAbortControllers: Map<string, AbortController>
+  retryKey: (sid: string, dir: string) => string
   openChanges: (sessionID?: string, turnID?: string, comment?: PRReviewCommentData) => Promise<void>
   refreshGitStatus: (directory?: string, sessionID?: string) => Promise<void>
   refreshGitStatusFromParts: (parts: unknown[], sessionID?: string) => Promise<boolean>
@@ -177,7 +179,11 @@ describe("KiloProvider route integration", () => {
         const get = mock(async () => {
           throw new Error("Synthetic config GET boundary reached")
         })
-        Object.assign(connection.getClient(), { global: { config: { get } } })
+        Object.assign(connection.getClient(), {
+          global: { config: { get } },
+          provider: { list: async () => ({ data: { all: [], connected: [], default: {} } }) },
+          kilo: { authStatus: async () => ({ data: { authenticated: false } }) },
+        })
         const access = spyOn(connection, "getClient")
         if (!online)
           access.mockImplementation(() => {
@@ -224,9 +230,14 @@ describe("KiloProvider route integration", () => {
           provider.isWebviewReady = true
           provider.connectionState = online ? "connected" : "disconnected"
           expect(provider.onBeforeMessage).toBeNull()
+          await provider.fetchAndSendProviders()
+          const payload = posts.find((msg) =>
+            ["providersLoaded", "providersLoadFailed"].includes((msg as { type: string }).type),
+          ) as { scope: string }
           posts.length = 0
           const request = {
             type: "saveCustomProvider",
+            scope: payload.scope,
             requestId: `save-${online}-${project ?? "absent"}`,
             providerID: "synthetic",
             ...(project ? { projectId: project } : {}),
@@ -468,7 +479,7 @@ describe("KiloProvider route integration", () => {
       internal.webview = { postMessage: async () => true }
 
       await internal.refreshGitStatus(source, "s1")
-      const resolved = await fs.realpath(root)
+      const resolved = (await fs.realpath(root)).replaceAll(path.sep, "/")
       expect(provider.getSessionGitDirectory("s1")).toBe(resolved)
 
       const calls: Array<{ directory?: string; sessionID?: string }> = []
@@ -482,52 +493,56 @@ describe("KiloProvider route integration", () => {
     })
   })
 
-  it("keeps the session on its owning repo after tools touch a nested repo", async () => {
-    await withNestedRepo(async (root) => {
-      const nested = path.join(root, "vendor", "lib")
-      await fs.mkdir(nested, { recursive: true })
-      const result = Bun.spawnSync({ cmd: ["git", "init"], cwd: nested, stdout: "pipe", stderr: "pipe" })
-      if (result.exitCode !== 0) throw new Error(Buffer.from(result.stderr).toString())
+  it(
+    "keeps the session on its owning repo after tools touch a nested repo",
+    async () => {
+      await withNestedRepo(async (root) => {
+        const nested = path.join(root, "vendor", "lib")
+        await fs.mkdir(nested, { recursive: true })
+        const result = Bun.spawnSync({ cmd: [binary, "init"], cwd: nested, stdout: "pipe", stderr: "pipe" })
+        if (result.exitCode !== 0) throw new Error(Buffer.from(result.stderr).toString())
 
-      const { connection } = mockConnection(undefined, "none")
-      const provider = new KiloProvider({} as never, connection, undefined, {
-        rootDirectory: () => root,
-      })
-      const internal = provider as unknown as ProviderInternals
-      internal.contextSessionID = "s1"
-      internal.startStatsPolling = () => {}
+        const { connection } = mockConnection(undefined, "none")
+        const provider = new KiloProvider({} as never, connection, undefined, {
+          rootDirectory: () => root,
+        })
+        const internal = provider as unknown as ProviderInternals
+        internal.contextSessionID = "s1"
+        internal.startStatsPolling = () => {}
 
-      expect(
+        expect(
+          await internal.refreshGitStatusFromParts(
+            [
+              {
+                type: "tool",
+                tool: "read",
+                state: { status: "completed", input: { filePath: path.join(nested, "readme.md") } },
+              },
+            ],
+            "s1",
+          ),
+        ).toBe(false)
+        expect(provider.getSessionGitDirectory("s1")).toBeUndefined()
+
         await internal.refreshGitStatusFromParts(
           [
             {
               type: "tool",
-              tool: "read",
-              state: { status: "completed", input: { filePath: path.join(nested, "readme.md") } },
+              tool: "edit",
+              state: {
+                status: "completed",
+                metadata: { filediff: { file: path.join(nested, "src.ts") } },
+              },
             },
           ],
           "s1",
-        ),
-      ).toBe(false)
-      expect(provider.getSessionGitDirectory("s1")).toBeUndefined()
+        )
 
-      await internal.refreshGitStatusFromParts(
-        [
-          {
-            type: "tool",
-            tool: "edit",
-            state: {
-              status: "completed",
-              metadata: { filediff: { file: path.join(nested, "src.ts") } },
-            },
-          },
-        ],
-        "s1",
-      )
-
-      expect(provider.getSessionGitDirectory("s1")).toBe(await fs.realpath(root))
-    })
-  })
+        expect(provider.getSessionGitDirectory("s1")).toBe((await fs.realpath(root)).replaceAll(path.sep, "/"))
+      })
+    },
+    process.platform === "win32" ? 15_000 : 5_000,
+  )
 
   it("caches an inactive child repo without changing the visible Git status", async () => {
     await withNestedRepo(async (root) => {
@@ -543,7 +558,7 @@ describe("KiloProvider route integration", () => {
 
       await internal.refreshGitStatus(root, "child")
 
-      expect(provider.getSessionGitDirectory("child")).toBe(await fs.realpath(root))
+      expect(provider.getSessionGitDirectory("child")).toBe((await fs.realpath(root)).replaceAll(path.sep, "/"))
       expect(sent).not.toContainEqual({ type: "gitStatus", repo: true })
     })
   })
@@ -715,6 +730,34 @@ describe("KiloProvider route integration", () => {
     expect(calls[0]!.directory).toBe("/some/dir")
   })
 
+  it("compacts only in the verified owning directory", async () => {
+    const routes = new ProjectRouteService()
+    for (const project of ["a", "b"]) {
+      routes.registerProject(project, `/repo/${project}`, 1)
+      routes.registerSession({ projectId: project, sessionId: "same" }, `/repo/${project}`, 1)
+    }
+    routes.registerSession({ projectId: "a", sessionId: "owned" }, "/repo/a", 1)
+    const { connection } = mockConnection()
+    const calls: unknown[] = []
+    const client = connection.getClient()
+    client.session.summarize = (async (input: unknown) => {
+      calls.push(input)
+    }) as typeof client.session.summarize
+    const provider = new KiloProvider({} as never, connection, undefined, {
+      routeService: routes,
+      rootDirectory: () => "/active/root",
+    })
+    const internal = provider as unknown as ProviderInternals & {
+      handleCompact: (id: string, provider: string, model: string) => Promise<void>
+    }
+    connect(internal)
+    provider.setSessionDirectory("same", "/repo/b")
+    await internal.handleCompact("same", "test", "model")
+    await internal.handleCompact("unknown", "test", "model")
+    await internal.handleCompact("owned", "test", "model")
+    expect(calls).toEqual([{ sessionID: "owned", directory: "/repo/a", providerID: "test", modelID: "model" }])
+  })
+
   it("exposes route registration helpers that forward to the route service", () => {
     const routes = new ProjectRouteService()
     const { connection } = mockConnection()
@@ -733,6 +776,52 @@ describe("KiloProvider route integration", () => {
     provider.unregisterSessionRoute({ projectId: "a", sessionId: "s" })
     expect(provider.routeSessionDirectoryFor({ projectId: "a", sessionId: "s" })).toBeUndefined()
   })
+
+  it.each(["ambiguous", "unknown", "qualified", "inactive", "ordinary"])(
+    "routes queued deletion only with a valid owner (%s)",
+    async (kind) => {
+      const routes = new ProjectRouteService()
+      routes.registerProject("a", "/repo/a", 1)
+      routes.registerProject("b", "/repo/b", 1)
+      routes.registerProject("c", "/repo/c", 1)
+      routes.registerSession({ projectId: "a", sessionId: "same" }, "/repo/a", 1)
+      if (kind !== "inactive") routes.registerSession({ projectId: "b", sessionId: "same" }, "/repo/b", 1)
+      const { connection } = mockConnection()
+      const remove = mock(async (_: SessionGetParams) => ({ data: true }))
+      Object.assign(connection.getClient().session, { deleteMessage: remove })
+      const provider = new KiloProvider({} as never, connection, undefined, {
+        routeService: kind === "ordinary" ? undefined : routes,
+        rootDirectory: () => "/repo/c",
+        projectQualifier: kind === "qualified" ? () => ({ projectId: "b" }) : undefined,
+      })
+      const id = kind === "unknown" ? "unknown" : "same"
+      provider.setSessionDirectory(id, "/repo/c")
+      const internal = provider as unknown as ProviderInternals & {
+        handleDeleteMessage: (sid: string, mid: string, request: string) => Promise<void>
+      }
+      const posted: unknown[] = []
+      internal.webview = { postMessage: async (msg) => posted.push(msg) }
+
+      await internal.handleDeleteMessage(id, "message", "request")
+
+      const directory = new Map([
+        ["qualified", "/repo/b"],
+        ["inactive", "/repo/a"],
+        ["ordinary", "/repo/c"],
+      ]).get(kind)
+      expect(remove.mock.calls.map(([params]) => params)).toEqual(
+        directory ? [{ sessionID: id, directory, messageID: "message", queued: true }] : [],
+      )
+      expect(posted).toContainEqual({
+        type: "deleteMessageResult",
+        sessionID: id,
+        messageID: "message",
+        requestID: "request",
+        success: !!directory,
+      })
+      expect(posted.filter((msg) => (msg as { type: string }).type === "error")).toHaveLength(directory ? 0 : 1)
+    },
+  )
 
   it("refuses to run a share command on an ambiguous raw session id (no active-root fallback)", async () => {
     const routes = new ProjectRouteService()
@@ -804,7 +893,8 @@ describe("KiloProvider route integration", () => {
       const pending = Promise.withResolvers<void>()
       const retry = new AbortController()
       internal.checkpoints.set("goal-session", pending.promise)
-      internal.retryAbortControllers.set("goal-session", retry)
+      const key = internal.retryKey("goal-session", "/goal/worktree")
+      internal.retryAbortControllers.set(key, retry)
       internal.sessionStatusMap.set("goal-session", "busy")
       const notice = spyOn(vscode.window, "showInformationMessage").mockResolvedValue(undefined)
       try {
@@ -840,7 +930,7 @@ describe("KiloProvider route integration", () => {
         expect(sent).toContainEqual({ type: "sessionCommandCompleted", messageID: "goal-message" })
         expect(sent).not.toContainEqual(expect.objectContaining({ type: "sessionStatus" }))
         expect(internal.sessionStatusMap.get("goal-session")).toBe("busy")
-        expect(internal.retryAbortControllers.get("goal-session")).toBe(retry)
+        expect(internal.retryAbortControllers.get(key)).toBe(retry)
         expect(notice.mock.calls).toEqual(args ? [] : [["Goal paused"]])
       } finally {
         pending.resolve()
@@ -919,3 +1009,4 @@ describe("KiloProvider route integration", () => {
     expect(calls.every((c) => c.directory !== "/active/root")).toBe(true)
   })
 })
+import { binary } from "../fixtures/git"

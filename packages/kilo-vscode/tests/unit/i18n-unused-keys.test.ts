@@ -37,7 +37,7 @@
  *     payloads. Add indirect/external keys there rather than deleting them.
  */
 
-import { describe, it, expect } from "bun:test"
+import { beforeAll, describe, it, expect } from "bun:test"
 import { Glob } from "bun"
 import path from "node:path"
 
@@ -79,7 +79,19 @@ const EXACT_RE = /["'`]([a-zA-Z][a-zA-Z0-9_]*(?:[.:][a-zA-Z0-9_]+)+)["'`]/g
 const DYNAMIC_RE = /`([a-zA-Z][a-zA-Z0-9_]*(?:[.:][a-zA-Z0-9_]+)*[.:])\$\{/g
 const PREFIX_RE = /["'`]([a-zA-Z][a-zA-Z0-9_]*(?:[.:][a-zA-Z0-9_]+)*[.:])["'`]/g
 const SOURCE_GLOB = "**/*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc,json5,yaml,yml,toml,md,mdx,html,xml,properties,kt,kts,java}"
-const SKIP = ["/i18n/", "/tests/", "/test/", "/node_modules/", "/dist/", "/out/", "/build/", "/coverage/", "/.turbo/"]
+// Built Storybook bundles inline entire dictionaries, not just keys used by stories.
+const SKIP = [
+  "/i18n/",
+  "/tests/",
+  "/test/",
+  "/node_modules/",
+  "/dist/",
+  "/out/",
+  "/build/",
+  "/coverage/",
+  "/.turbo/",
+  "/storybook-static/",
+]
 
 interface Usage {
   exact: Set<string>
@@ -141,6 +153,10 @@ async function unused(
 }
 
 describe("i18n — no unused keys", () => {
+  beforeAll(async () => {
+    // Index each source tree once before timing the dictionary assertions.
+    for (const root of new Set(pools.flatMap((pool) => [...pool.roots]))) await scan(root)
+  }, 120_000)
   for (const pool of pools) {
     it(`references every ${pool.name} dictionary key from code`, async () => {
       const dead = await unused(pool.dict, pool.roots, pool.runtime)

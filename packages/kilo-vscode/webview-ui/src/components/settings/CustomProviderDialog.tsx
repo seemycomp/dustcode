@@ -12,7 +12,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import { createStore, reconcile, unwrap } from "solid-js/store"
 import { useConfig } from "../../context/config"
 import { useLanguage } from "../../context/language"
-import { useProvider } from "../../context/provider"
+import { bindProviderDialog, useProvider } from "../../context/provider"
 import { useVSCode } from "../../context/vscode"
 import type { ExtensionMessage, ProviderAuthState, ProviderConfig } from "../../types/messages"
 import { createProviderAction } from "../../utils/provider-action"
@@ -178,6 +178,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
   const dialog = useDialog()
   const { config } = useConfig()
   const provider = useProvider()
+  const scope = bindProviderDialog(provider.scope, dialog)
   const language = useLanguage()
   const vscode = useVSCode()
   const action = createProviderAction(vscode)
@@ -348,6 +349,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
 
     vscode.postMessage({
       type: "fetchCustomProviderModels",
+      scope,
       requestId: rid,
       baseURL: url,
       apiKey,
@@ -463,6 +465,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
       form.headers.map((h) => [h.key.trim(), h.value.trim()]).filter(([key, value]) => key && value),
     )
     const request = {
+      scope,
       npm: form.npm,
       baseURL: form.baseURL.trim(),
       model: model.trim(),
@@ -559,6 +562,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     action.send(
       {
         type: "saveCustomProvider",
+        scope,
         providerID: result.providerID,
         config: unwrap(result.config),
         apiKey: apiTouched() ? result.key : undefined,

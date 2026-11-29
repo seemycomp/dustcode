@@ -39,16 +39,34 @@ type ProviderSource = "env" | "api" | "config" | "custom"
 type ProviderOption = { value: string; label: string }
 
 const ProvidersTab: Component = () => {
+  const provider = useProvider()
+  const config = useConfig()
+  const language = useLanguage()
+  const vscode = useVSCode()
+  const action = createProviderAction(vscode)
+  onCleanup(action.dispose)
+  return (
+    <Show
+      when={!config.loading() && provider.status() === "loaded" && provider.scope()}
+      keyed
+      fallback={
+        <p role="status">
+          {language.t(provider.status() === "unavailable" ? "dialog.model.loadFailed" : "common.loading")}
+        </p>
+      }
+    >
+      {(scope) => <ProviderRows scope={scope} action={action} />}
+    </Show>
+  )
+}
+
+const ProviderRows: Component<{ scope: string; action: ReturnType<typeof createProviderAction> }> = (props) => {
   const dialog = useDialog()
   const { config, updateConfig } = useConfig()
   const provider = useProvider()
   const language = useLanguage()
   const server = useServer()
-  const vscode = useVSCode()
-  const action = createProviderAction(vscode)
   const [disabled, setDisabled] = createSignal<ProviderOption | undefined>()
-
-  onCleanup(action.dispose)
 
   const kiloLoggedIn = createMemo(() => !!provider.authStates()[KILO_PROVIDER_ID])
   const kiloFailure = createMemo(() => providerFailure(KILO_PROVIDER_ID, provider.failures()))
@@ -119,8 +137,8 @@ const ProvidersTab: Component = () => {
   }
 
   function disconnect(providerID: string, name: string) {
-    action.send(
-      { type: "disconnectProvider", providerID },
+    props.action.send(
+      { type: "disconnectProvider", providerID, scope: props.scope },
       {
         onDisconnected: () => {
           showToast({

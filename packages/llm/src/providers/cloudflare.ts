@@ -1,6 +1,6 @@
-import type { Config, Redacted } from "effect"
+import { Config, Effect, Option, Redacted } from "effect" // kilocode_change
 import * as OpenAICompatibleChat from "../protocols/openai-compatible-chat"
-import { Auth } from "../route/auth"
+import { Auth, MissingCredentialError } from "../route/auth" // kilocode_change
 import { AuthOptions, type AtLeastOne, type ProviderAuthOption } from "../route/auth-options"
 import type { RouteDefaultsInput } from "../route/client"
 import { ProviderID, type ModelID } from "../schema"
@@ -34,24 +34,52 @@ type WorkersAIURL = AtLeastOne<{
 export type WorkersAIOptions = WorkersAIURL & RouteDefaultsInput & ProviderAuthOption<"optional">
 
 export const aiGatewayBaseURL = (input: GatewayURL) => {
-  if (input.baseURL) return input.baseURL
+  if (input.baseURL?.trim()) return input.baseURL.trim() // kilocode_change
   if (!input.accountId) throw new Error("CloudflareAIGateway.configure requires accountId unless baseURL is supplied")
   return `https://gateway.ai.cloudflare.com/v1/${encodeURIComponent(input.accountId)}/${encodeURIComponent(input.gatewayId?.trim() || "default")}/compat`
 }
 
+// kilocode_change start - look up ambient auth only for the outgoing gateway origin
+const ambient = Auth.effect(
+  Effect.gen(function* () {
+    for (const name of aiGatewayAuthEnvVars) {
+      const token = yield* Config.option(Config.redacted(name))
+      if (Option.isSome(token) && Redacted.value(token.value) !== "") return token.value
+    }
+    return yield* Effect.fail(new MissingCredentialError("gatewayApiKey"))
+  }),
+)
+
 const aiGatewayAuth = (input: AIGatewayOptions) => {
   if ("auth" in input && input.auth) return input.auth
-  const gateway = Auth.optional(input.gatewayApiKey, "gatewayApiKey")
-    .orElse(Auth.config("CLOUDFLARE_API_TOKEN"))
-    .orElse(Auth.config("CF_AIG_TOKEN"))
-    .pipe(Auth.bearerHeader("cf-aig-authorization"))
-  if (!("apiKey" in input) || input.apiKey === undefined) return gateway
-  if (input.gatewayApiKey === undefined) return Auth.bearer(input.apiKey)
-  return Auth.bearerHeader("cf-aig-authorization", input.gatewayApiKey).andThen(Auth.bearer(input.apiKey))
+  const header = "cf-aig-authorization"
+  const key = input.apiKey
+  const gateway = input.gatewayApiKey
+  const auth =
+    gateway !== undefined
+      ? Auth.bearerHeader(header, Auth.optional(gateway, "gatewayApiKey"))
+      : Auth.custom((request) => {
+          if (request.headers[header] !== undefined) return Effect.succeed(request.headers)
+          const canonical = URL.parse(request.url)?.origin === "https://gateway.ai.cloudflare.com"
+          const credential = canonical
+            ? ambient
+            : Auth.optional(
+                undefined,
+                "gatewayApiKey (the environment token is sent only to gateway.ai.cloudflare.com)",
+              )
+          return Auth.toEffect(Auth.bearerHeader(header, credential))(request).pipe(
+            Effect.catchIf(
+              (error) => key !== undefined && error.reason._tag === "Authentication" && error.reason.kind === "missing",
+              () => Effect.succeed(request.headers),
+            ),
+          )
+        })
+  return key === undefined ? auth : auth.andThen(Auth.bearer(key))
 }
+// kilocode_change end
 
 export const workersAIBaseURL = (input: WorkersAIURL) => {
-  if (input.baseURL) return input.baseURL
+  if (input.baseURL?.trim()) return input.baseURL.trim() // kilocode_change
   if (!input.accountId) throw new Error("CloudflareWorkersAI.configure requires accountId unless baseURL is supplied")
   return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(input.accountId)}/ai/v1`
 }

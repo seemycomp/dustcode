@@ -322,7 +322,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
   const hasGit = () => server.gitInstalled()
   const modelKeys = createMemo(() => new Set(provider.models().map((model) => `${model.providerID}/${model.id}`)))
-  const mention = useFileMention(vscode, sid, hasGit, props.worktrees, modelKeys)
+  const mention = useFileMention(vscode, sid, hasGit, props.worktrees, modelKeys, server.workspaceDirectory)
   // Picking the `@` model entry reuses the shared model selector: it is
   // mounted hidden and opened through its programmatic-open event. The mention
   // latch resets immediately because the selector owns its own open state, so
@@ -422,13 +422,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     browser: BrowserReference[] = browsers(),
     codeContexts: CodeContext[] = contexts(),
     pastes = key === draftKey() ? paste.pastes().map((item) => item.text) : undefined,
-  ) => savePromptDraft(key, next, comments, imgs, scroll, browser, codeContexts, pastes)
+    mentions = mention.snapshot(next),
+  ) => savePromptDraft(key, next, comments, imgs, scroll, browser, codeContexts, pastes, mentions)
   const readDraft = () => ({
     text: text().trim(),
     comments: reviewComments(),
     images: imageAttach.images(),
     browsers: browsers(),
     pastes: paste.pastes().map((item) => item.text),
+    mentions: mention.snapshot(text()),
     contexts: contexts(),
     scroll: textareaRef?.scrollTop ?? scrollDrafts.get(draftKey()) ?? 0,
   })
@@ -660,6 +662,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   let seeded = false
+  let loaded: string | undefined
   // Save/restore input text when switching sessions.
   // Uses `on()` to track only draftKey — avoids re-running on every keystroke.
   createEffect(
@@ -670,7 +673,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         const state = revertPromptState(props.inline.parts)
         setText(state.text)
         paste.load(state.text, [])
-        mention.seedFromParts(state.paths, state.text)
+        mention.seedFromParts(state.paths, state.text, state.files)
         mention.seedSessions(state.sessions, state.text)
         imageAttach.replace(
           props.inline.parts.flatMap((part) =>
@@ -713,16 +716,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         }
       }
       const draft = drafts.get(key) ?? ""
+      loaded = key
       const pending = reviewDrafts.get(key) ?? []
       const scroll = scrollDrafts.get(key) ?? 0
       setText(draft)
       paste.load(draft, pasteDrafts.get(key) ?? [])
-      mention.seedFromText(draft)
-      const refs = mentionDrafts.get(key)
-      if (refs) {
-        mention.seedFromParts(refs.paths, draft)
-        mention.seedSessions(refs.sessions, draft)
-      }
+      mention.restore(draft, mentionDrafts.get(key))
       setReviewComments(pending)
       setBrowsers(references.get(key) ?? [])
       setContexts(contextDrafts.get(key) ?? [])
@@ -865,6 +864,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       draft.browsers,
       draft.contexts,
       draft.pastes,
+      draft.mentions,
     )
   }
   window.addEventListener("agentManagerApplyDraft", onAgentManagerApplyDraft)
@@ -1043,15 +1043,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       const comments = active ? reviewComments() : (reviewDrafts.get(key) ?? [])
       const pastes = active ? paste.pastes().map((item) => item.text) : undefined
       const codeContexts = active ? contexts() : (contextDrafts.get(key) ?? [])
-      savePromptDraft(key, value, comments, images, undefined, undefined, codeContexts, pastes)
-      mentionDrafts.set(key, { paths: state.paths, sessions: state.sessions })
+      savePromptDraft(key, value, comments, images, undefined, undefined, codeContexts, pastes, {
+        paths: state.paths,
+        sessions: state.sessions,
+        files: state.files,
+      })
       if (!active) return
       enhanceCounter++
       preEnhanceText = null
       preEnhancePastes = null
       history.reset()
       setText(value)
-      mention.seedFromParts(state.paths, value)
+      mention.seedFromParts(state.paths, value, state.files)
       mention.seedSessions(state.sessions, value)
       replaceReviewComments(comments)
       setContexts(codeContexts)
@@ -1109,8 +1112,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         mime: file.mime,
         dataUrl: file.url,
       }))
+    const files = (failed.files ?? []).flatMap((part) =>
+      part.source?.type === "file" && part.url.startsWith("file:") ? [{ path: part.source.path, url: part.url }] : [],
+    )
+    const mentions = { paths: files.map((file) => file.path), files, sessions: [] }
     if (target !== draftKey()) {
-      saveDraft(target, draft, comments, images, scrollDrafts.get(target) ?? 0, browser, [])
+      saveDraft(target, draft, comments, images, scrollDrafts.get(target) ?? 0, browser, [], undefined, mentions)
       return
     }
     // Do not overwrite a new draft the user started while the send was in flight.
@@ -1127,7 +1134,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     clearContexts()
     if (draft) {
       setText(draft)
-      mention.seedFromText(draft)
+      mention.restore(draft, mentions)
       if (textareaRef) {
         textareaRef.value = draft
         adjustHeight()
@@ -1165,6 +1172,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const restoreBox = (message: Extract<ExtensionMessage, { type: "setChatBoxMessage" }>, key = draftKey()) => {
     if (defer(key, (key) => restoreBox(message, key))) return
+    const mentions = { paths: message.paths ?? [], sessions: message.sessions ?? [], files: message.files }
     if (key !== draftKey()) {
       savePromptDraft(
         key,
@@ -1175,16 +1183,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           [],
         scrollDrafts.get(key),
         message.browser ?? references.get(key) ?? [],
+        undefined,
+        undefined,
+        mentions,
       )
-      if (message.paths || message.sessions)
-        mentionDrafts.set(key, { paths: message.paths ?? [], sessions: message.sessions ?? [] })
       return
     }
     setText(message.text)
     paste.load(message.text, pasteDrafts.get(key) ?? [])
-    if (message.paths?.length) mention.seedFromParts(message.paths, message.text)
-    else mention.seedFromText(message.text)
-    if (message.sessions?.length) mention.seedSessions(message.sessions, message.text)
+    mention.restore(message.text, mentions)
     if (textareaRef) {
       textareaRef.value = message.text
       adjustHeight()
@@ -1290,6 +1297,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       reviewDrafts.set(target, mergeReviewComments(from, to))
       reviewDrafts.delete(source)
     }
+    // Mention origins follow the text; movePromptDraft keeps an existing target draft.
+    const mentions = mentionDrafts.get(source)
+    if (mentions && !drafts.has(target)) mentionDrafts.set(target, mentions)
+    mentionDrafts.delete(source)
     movePromptDraft(
       {
         text: drafts,
@@ -1405,7 +1416,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     for (const [key, work] of deferred) work.forEach((apply) => apply(key))
     deferred.clear()
     // Persist current draft before unmounting
-    if (!props.inline) saveDraft(draftKey(), text(), reviewComments(), imageAttach.images())
+    if (loaded) saveDraft(loaded, text(), reviewComments(), imageAttach.images())
     if (sandboxRetry) clearTimeout(sandboxRetry)
     unsubAutoApprove()
     unsubscribe()
@@ -1817,6 +1828,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const setMemoryText = (memory: ParsedMemoryCommand) => {
     const rest = memoryRest(memory)
+    mention.restore(rest, mention.snapshot(rest))
     setText(rest)
     if (textareaRef) {
       textareaRef.value = rest
@@ -1910,6 +1922,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (clientCommand(matched) && matched) {
       if (matched.enabled && !matched.enabled()) return
       setText("")
+      mention.restore("")
       clearReviewComments()
       clear()
       clearContexts()
@@ -2066,6 +2079,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     history.reset()
     setText("")
+    mention.restore("")
     clearReviewComments()
     setBrowsers([])
     clearContexts()

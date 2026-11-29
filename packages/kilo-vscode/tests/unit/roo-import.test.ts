@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+import { join, resolve } from "node:path"
 import * as vscode from "vscode"
 import { createSessionID } from "../../src/legacy-migration/sessions/lib/ids"
 import { parseSession } from "../../src/legacy-migration/sessions/parser"
 import { detectRooCodeSessions } from "../../src/roo-import/service"
 
 const enc = new TextEncoder()
-const first = "/storage/roovscode.roo-cline/tasks"
-const second = "/storage/rooveterinaryinc.roo-cline/tasks"
-const customRoot = "/custom/roo/tasks"
+const storage = resolve("/storage")
+const context = { globalStorageUri: { fsPath: join(storage, "dustcode.dustcode") } } as never
+const first = join(storage, "roovscode.roo-cline/tasks")
+const second = join(storage, "rooveterinaryinc.roo-cline/tasks")
+const custom = resolve("/custom/roo")
+const customRoot = join(custom, "tasks")
 const id = "1781613537275"
 const other = "1781613537276"
 const missing = "1781613537277"
@@ -29,22 +33,22 @@ describe("roo import", () => {
   beforeEach(() => {
     files = new Map([
       [
-        `${first}/${id}/api_conversation_history.json`,
+        join(first, id, "api_conversation_history.json"),
         { value: JSON.stringify([{ role: "user", content: "First root" }]), mtime: 10 },
       ],
       [
-        `${first}/${special}/api_conversation_history.json`,
+        join(first, special, "api_conversation_history.json"),
         { value: JSON.stringify([{ role: "user", content: "Special" }]), mtime: 10 },
       ],
       [
-        `${first}/${id}/history_item.json`,
+        join(first, id, "history_item.json"),
         {
           value: JSON.stringify({ id, ts: Number(id), task: "First root", workspace: "/old", mode: "architect" }),
           mtime: 10,
         },
       ],
       [
-        `${first}/_index.json`,
+        join(first, "_index.json"),
         {
           value: JSON.stringify({
             version: 1,
@@ -54,15 +58,15 @@ describe("roo import", () => {
         },
       ],
       [
-        `${second}/${id}/api_conversation_history.json`,
+        join(second, id, "api_conversation_history.json"),
         { value: JSON.stringify([{ role: "user", content: "New root" }]), mtime: 20 },
       ],
       [
-        `${second}/${id}/history_item.json`,
+        join(second, id, "history_item.json"),
         { value: JSON.stringify({ id, ts: Number(id) + 1, task: "New root", workspace: "/new" }), mtime: 20 },
       ],
       [
-        `${second}/_index.json`,
+        join(second, "_index.json"),
         {
           value: JSON.stringify({
             version: 1,
@@ -71,18 +75,21 @@ describe("roo import", () => {
           mtime: 10,
         },
       ],
-      [`${second}/${other}/ui_messages.json`, { value: JSON.stringify([{ type: "say", text: "UI only" }]), mtime: 20 }],
-      [`${second}/bad/api_conversation_history.json`, { value: "not json", mtime: 20 }],
       [
-        `${second}/${missing}/api_conversation_history.json`,
+        join(second, other, "ui_messages.json"),
+        { value: JSON.stringify([{ type: "say", text: "UI only" }]), mtime: 20 },
+      ],
+      [join(second, "bad/api_conversation_history.json"), { value: "not json", mtime: 20 }],
+      [
+        join(second, missing, "api_conversation_history.json"),
         { value: JSON.stringify([{ role: "user", content: "No workspace" }]), mtime: 20 },
       ],
       [
-        `${customRoot}/${customId}/api_conversation_history.json`,
+        join(customRoot, customId, "api_conversation_history.json"),
         { value: JSON.stringify([{ role: "user", content: "Custom root" }]), mtime: 30 },
       ],
       [
-        `${customRoot}/_index.json`,
+        join(customRoot, "_index.json"),
         {
           value: JSON.stringify({
             version: 1,
@@ -122,7 +129,7 @@ describe("roo import", () => {
   })
 
   it("recovers indexed metadata, selects the newest duplicate, and diagnoses unusable tasks", async () => {
-    const source = await detectRooCodeSessions({ globalStorageUri: { fsPath: "/storage/dustcode.dustcode" } } as never)
+    const source = await detectRooCodeSessions(context)
 
     expect(source?.sessions).toEqual([
       { id, title: "New root", directory: "/new", time: Number(id) + 1 },
@@ -138,10 +145,7 @@ describe("roo import", () => {
   })
 
   it("discovers sessions in Roo's configured custom storage path", async () => {
-    const source = await detectRooCodeSessions(
-      { globalStorageUri: { fsPath: "/storage/dustcode.dustcode" } } as never,
-      "/custom/roo",
-    )
+    const source = await detectRooCodeSessions(context, custom)
 
     expect(source?.sessions).toContainEqual({
       id: customId,
@@ -153,7 +157,7 @@ describe("roo import", () => {
   })
 
   it("namespaces generated Roo IDs without changing the visible session slug", async () => {
-    const source = await detectRooCodeSessions({ globalStorageUri: { fsPath: "/storage/dustcode.dustcode" } } as never)
+    const source = await detectRooCodeSessions(context)
     const entry = source?.catalog.get(id)
     expect(entry).toBeDefined()
 

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it as test, spyOn } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, it as test, spyOn } from "bun:test"
 import os from "node:os"
 import path from "node:path"
 import fs from "node:fs/promises"
@@ -16,9 +16,11 @@ import type { PRInfo } from "../../src/agent-manager/git-import"
 import { BUDGET } from "../../src/agent-manager/command-budget"
 import * as factory from "simple-git"
 import { deadline } from "../fixtures/deadline"
+import { binary } from "../fixtures/git"
 
 const original = factory.simpleGit
-const simpleGit: typeof original = (...args) => factory.simpleGit(...args)
+const simpleGit = (cwd: string) =>
+  factory.simpleGit(cwd, { binary, unsafe: { allowUnsafeCustomBinary: binary !== "git" } })
 const managers: WorktreeManager[] = []
 const operations: Promise<unknown>[] = []
 const removals = new Set<Promise<unknown>>()
@@ -44,18 +46,21 @@ function owned<T extends unknown[]>(run: (...args: T) => unknown, ms: number) {
   }
 }
 
-// Real creation alone measured 4.64s; multi-command integration cases need headroom.
+// Three serial worktree creations exhausted the 25s fixture deadline on Windows.
+const timeout = process.platform === "win32" ? 60_000 : 30_000
 const integration = Object.assign(
-  (name: string, run: () => unknown, ms = 30_000) => test(name, owned(run, Math.max(ms, 30_000)), Math.max(ms, 30_000)),
+  (name: string, run: () => unknown, ms = timeout) =>
+    test(name, owned(run, Math.max(ms, timeout)), Math.max(ms, timeout)),
   {
     each:
-      <T>(values: T[]) =>
-      (name: string, run: (value: T) => unknown, ms = 30_000) =>
-        test.each(values)(name, owned(run, Math.max(ms, 30_000)), Math.max(ms, 30_000)),
+      (values: string[]) =>
+      (name: string, run: (value: string) => unknown) => {
+        for (const value of values) test(name.replace("%s", () => value), owned(() => run(value), timeout), timeout)
+      },
     skipIf:
       (skip: boolean) =>
-      (name: string, run: () => unknown, ms = 30_000) =>
-        test.skipIf(skip)(name, owned(run, Math.max(ms, 30_000)), Math.max(ms, 30_000)),
+      (name: string, run: () => unknown, ms = timeout) =>
+        test.skipIf(skip)(name, owned(run, Math.max(ms, timeout)), Math.max(ms, timeout)),
   },
 )
 const it = test
@@ -99,29 +104,42 @@ afterEach(async () => {
 })
 
 function gitExec(args: string[]) {
-  const res = Bun.spawnSync(args, { stdout: "ignore", stderr: "pipe" })
+  const res = Bun.spawnSync([binary, ...args], { stdout: "ignore", stderr: "pipe", windowsHide: true })
   if (res.exitCode !== 0) {
     const err = Buffer.from(res.stderr).toString("utf8")
     throw new Error(`git command failed (${args.join(" ")}): ${err}`)
   }
 }
 
-/** Create a temp git repo with an initial commit (required for worktrees). */
+let seed: string | undefined
+async function template() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-wt-seed-"))
+  seed = dir
+  gitExec(["init", "-b", "main", dir])
+  gitExec(["-C", dir, "config", "user.email", "test@test.com"])
+  gitExec(["-C", dir, "config", "user.name", "Test"])
+  gitExec(["-C", dir, "config", "commit.gpgsign", "false"])
+  await fs.writeFile(path.join(dir, "README.md"), "init")
+  gitExec(["-C", dir, "add", "."])
+  gitExec(["-C", dir, "commit", "-m", "initial commit"])
+  return dir
+}
+
+afterAll(async () => {
+  if (seed) await fs.rm(seed, { recursive: true, force: true })
+})
+
+/** Copy, rather than clone, to keep repo-local identity without adding an origin. */
 async function createTempRepo(): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-wt-"))
   tempDirs.push(dir)
-  gitExec(["git", "init", "-b", "main", dir])
-  gitExec(["git", "-C", dir, "config", "user.email", "test@test.com"])
-  gitExec(["git", "-C", dir, "config", "user.name", "Test"])
-  await fs.writeFile(path.join(dir, "README.md"), "init")
-  gitExec(["git", "-C", dir, "add", "."])
-  gitExec(["git", "-C", dir, "commit", "-m", "initial commit"])
+  await fs.cp(seed ?? (await template()), dir, { recursive: true })
   return dir
 }
 
 function createManager(root: string, ops?: GitOps): WorktreeManager {
   const logs: string[] = []
-  const manager = new WorktreeManager(root, (msg) => logs.push(msg), ops)
+  const manager = new WorktreeManager(root, (msg) => logs.push(msg), ops, binary)
   managers.push(manager)
   return manager
 }
@@ -135,17 +153,11 @@ async function changedFiles(cwd: string): Promise<string[]> {
 /** Create a temp repo with a bare origin remote so origin/<branch> refs exist. */
 async function createTempRepoWithOrigin(): Promise<{ bare: string; clone: string }> {
   const bare = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-wt-bare-"))
-  const clone = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-wt-clone-"))
-  tempDirs.push(bare, clone)
-
-  gitExec(["git", "init", "--bare", "-b", "main", bare])
-  gitExec(["git", "clone", bare, clone])
-  gitExec(["git", "-C", clone, "config", "user.email", "test@test.com"])
-  gitExec(["git", "-C", clone, "config", "user.name", "Test"])
-  await fs.writeFile(path.join(clone, "README.md"), "init")
-  gitExec(["git", "-C", clone, "add", "."])
-  gitExec(["git", "-C", clone, "commit", "-m", "initial commit"])
-  gitExec(["git", "-C", clone, "push", "-u", "origin", "main"])
+  tempDirs.push(bare)
+  const clone = await createTempRepo()
+  gitExec(["init", "--bare", "-b", "main", bare])
+  gitExec(["-C", clone, "remote", "add", "origin", bare])
+  gitExec(["-C", clone, "push", "-u", "origin", "main"])
 
   return { bare, clone }
 }
@@ -374,9 +386,9 @@ describe("WorktreeManager.createWorktree", () => {
 
   it("uses a configured Git executable for worktree creation", async () => {
     const root = await createTempRepo()
-    gitExec(["git", "-C", root, "config", "core.autocrlf", "false"])
-    gitExec(["git", "-C", root, "config", "core.eol", "lf"])
-    const real = Bun.which("git")
+    gitExec(["-C", root, "config", "core.autocrlf", "false"])
+    gitExec(["-C", root, "config", "core.eol", "lf"])
+    const real = Bun.which(binary)
     if (!real) throw new Error("Git is required for this test")
 
     const fake = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-wt-no-git-"))
@@ -507,7 +519,7 @@ describe("WorktreeManager.createWorktree", () => {
   it("reports when an explicit base branch is selected in a repository with no commits", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-wt-empty-"))
     tempDirs.push(root)
-    gitExec(["git", "init", "-b", "main", root])
+    gitExec(["init", "-b", "main", root])
 
     await expect(createManager(root).createWorktree({ baseBranch: "main", branchName: "feature" })).rejects.toThrow(
       "This repository has no commits yet. Create an initial commit before using worktrees.",
@@ -516,8 +528,8 @@ describe("WorktreeManager.createWorktree", () => {
 
   it("allows an explicit base branch from an orphan current branch", async () => {
     const root = await createTempRepo()
-    gitExec(["git", "-C", root, "checkout", "--orphan", "orphan"])
-    gitExec(["git", "-C", root, "rm", "-rf", "."])
+    gitExec(["-C", root, "checkout", "--orphan", "orphan"])
+    gitExec(["-C", root, "rm", "-rf", "."])
 
     const result = await createManager(root).createWorktree({ baseBranch: "main", branchName: "feature" })
 
@@ -569,7 +581,7 @@ describe("WorktreeManager.createWorktree", () => {
     const root = await createTempRepo()
     const hook = path.join(root, ".git", "hooks", "post-checkout")
     const file = path.join(root, "workers")
-    gitExec(["git", "-C", root, "config", "checkout.workers", "1"])
+    gitExec(["-C", root, "config", "checkout.workers", "1"])
     await fs.writeFile(hook, `#!/bin/sh\ngit config --get checkout.workers > "${file}"\n`)
     await fs.chmod(hook, 0o755)
 
@@ -1141,8 +1153,8 @@ describe("WorktreeManager.restoreWorktree", () => {
     const mgr = createManager(root)
     const wt = await mgr.createWorktree({ prompt: "restore-me" })
     await fs.writeFile(path.join(wt.path, "work.txt"), "committed work")
-    gitExec(["git", "-C", wt.path, "add", "."])
-    gitExec(["git", "-C", wt.path, "commit", "-m", "work"])
+    gitExec(["-C", wt.path, "add", "."])
+    gitExec(["-C", wt.path, "commit", "-m", "work"])
     await fs.rm(wt.path, { recursive: true, force: true })
 
     await mgr.restoreWorktree(wt.path, wt.branch)
@@ -1346,6 +1358,7 @@ describe("WorktreeManager.ensureGitExclude", () => {
 // ---------------------------------------------------------------------------
 
 describe("WorktreeManager.renameBranch", () => {
+  const it = process.platform === "win32" ? integration : test
   it("renames a local-only branch without moving or cleaning the worktree", async () => {
     const root = await createTempRepo()
     const mgr = createManager(root)
@@ -1387,6 +1400,7 @@ describe("WorktreeManager.renameBranch", () => {
 // ---------------------------------------------------------------------------
 
 describe("WorktreeManager.createWorktree branch collision", () => {
+  const it = process.platform === "win32" ? integration : test
   it("preserves an unrelated dirty worktree when an existing slash branch hashes to its literal name", async () => {
     const root = await createTempRepo()
     const mgr = createManager(root)
@@ -1461,6 +1475,7 @@ describe("WorktreeManager.createWorktree branch collision", () => {
 // ---------------------------------------------------------------------------
 
 describe("WorktreeManager.removeWorktree safety", () => {
+  const it = process.platform === "win32" ? integration : test
   it("refuses to remove paths outside the worktrees directory", async () => {
     const root = await createTempRepo()
     const mgr = createManager(root)
@@ -1678,8 +1693,8 @@ describe("WorktreeManager.resolveBaseBranch", () => {
   const it = integration
   it("uses the shared remote default instead of stale local metadata", async () => {
     const { clone } = await createTempRepoWithOrigin()
-    gitExec(["git", "-C", clone, "branch", "master"])
-    gitExec(["git", "-C", clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master"])
+    gitExec(["-C", clone, "branch", "master"])
+    gitExec(["-C", clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master"])
     const ops = new GitOps({
       log: () => undefined,
       runGit: async (args) => {
@@ -1918,8 +1933,8 @@ describe("WorktreeManager.createWorktree advanced", () => {
     await git.checkout("main")
     await git.raw(["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"])
     await git.raw(["update-ref", "-d", "refs/remotes/origin/topic"])
-    gitExec(["git", "--git-dir", bare, "update-ref", "refs/pull/1/head", head])
-    gitExec(["git", "--git-dir", bare, "update-ref", "-d", "refs/heads/topic"])
+    gitExec(["--git-dir", bare, "update-ref", "refs/pull/1/head", head])
+    gitExec(["--git-dir", bare, "update-ref", "-d", "refs/heads/topic"])
     await git.branch(["-D", "topic"])
 
     const manager = createManager(clone)

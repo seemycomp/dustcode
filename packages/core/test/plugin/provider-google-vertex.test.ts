@@ -1,3 +1,4 @@
+import "@opencode-ai/core/plugin/internal" // kilocode_change - initialize the provider registry before the plugin
 import { AISDK } from "@opencode-ai/core/aisdk"
 import { describe, expect, mock } from "bun:test"
 import { Effect } from "effect"
@@ -314,59 +315,65 @@ describe("GoogleVertexPlugin", () => {
     ),
   )
 
-  it.effect("keeps Google auth fetch for OpenAI-compatible Vertex endpoints", () =>
+  // kilocode_change start
+  it.effect("only looks up Google auth for Vertex API requests", () =>
     Effect.gen(function* () {
       googleAuthOptions.length = 0
-      const fetchCalls: { input: Parameters<typeof fetch>[0]; init?: RequestInit }[] = []
-      const plugin = yield* PluginV2.Service
       const aisdk = yield* AISDK.Service
       yield* addPlugin()
-      yield* aisdk.hook.sdk((evt) =>
-        Effect.promise(async () => {
-          if (evt.model.providerID !== "google-vertex") return
-          if (evt.package !== "@ai-sdk/openai-compatible") return
-          expect(typeof evt.options.fetch).toBe("function")
-          await evt.options.fetch("https://vertex.example", {
-            headers: { "x-test": "1" },
-          })
-        }),
+      const seen: (string | null)[] = []
+      const { options } = yield* aisdk.runSDK({
+        model: ModelV2.Info.empty(ProviderV2.ID.googleVertex, ModelV2.ID.make("gemini")),
+        package: "@ai-sdk/openai-compatible",
+        options: {
+          baseURL: "https://aiplatform.googleapis.com/v1",
+          fetch: async (_: RequestInfo | URL, init?: RequestInit) => {
+            seen.push(new Headers(init?.headers).get("authorization"))
+            return new Response("ok")
+          },
+        },
+      })
+      yield* Effect.promise(() =>
+        options.fetch("https://vertex.example/v1", { headers: { authorization: "explicit" } }),
       )
-      const originalFetch = fetch
-      ;(globalThis as typeof globalThis & { fetch: typeof fetch }).fetch = (async (
-        input: Parameters<typeof fetch>[0],
-        init?: RequestInit,
-      ) => {
-        fetchCalls.push({ input, init })
-        return new Response("ok")
-      }) as typeof fetch
-      yield* Effect.acquireUseRelease(
-        Effect.void,
-        () =>
-          aisdk.runSDK({
-            model: ModelV2.Info.make({
-              ...ModelV2.Info.empty(ProviderV2.ID.make("google-vertex"), ModelV2.ID.make("gemini")),
-              api: {
-                id: ModelV2.ID.make("gemini"),
-                type: "aisdk",
-                package: "@ai-sdk/openai-compatible",
-              },
-            }),
-            package: "@ai-sdk/openai-compatible",
-            options: { name: "google-vertex" },
-          }),
-        () =>
-          Effect.sync(() => {
-            ;(globalThis as typeof globalThis & { fetch: typeof fetch }).fetch = originalFetch
-          }),
-      )
-      expect(fetchCalls).toHaveLength(1)
-      expect(googleAuthOptions).toEqual([{ scopes: ["https://www.googleapis.com/auth/cloud-platform"] }])
-      expect(fetchCalls[0].input).toBe("https://vertex.example")
-      expect(new Headers(fetchCalls[0].init?.headers).get("authorization")).toBe("Bearer vertex-token")
-      expect(new Headers(fetchCalls[0].init?.headers).get("x-test")).toBe("1")
+      expect(googleAuthOptions).toHaveLength(0)
+      expect(seen.at(-1) === "explicit").toBe(true)
+      for (const host of [
+        "aiplatform.googleapis.com",
+        "us-central1-aiplatform.googleapis.com",
+        "aiplatform.eu.rep.googleapis.com",
+        "aiplatform.mtls.googleapis.com",
+        "us-central1-aiplatform.mtls.googleapis.com",
+      ]) {
+        yield* Effect.promise(() => options.fetch(new URL(`https://${host}/v1`)))
+        expect(seen.at(-1) === "Bearer vertex-token").toBe(true)
+      }
+      expect(googleAuthOptions).toHaveLength(5)
     }),
   )
 
+  it.effect("validates the region only when the selected model derives its URL", () =>
+    withEnv({ GOOGLE_VERTEX_LOCATION: "  EUROPE-WEST4  " }, () =>
+      Effect.gen(function* () {
+        const aisdk = yield* AISDK.Service
+        yield* addPlugin()
+        const model = ModelV2.Info.empty(ProviderV2.ID.googleVertex, ModelV2.ID.make("gemini"))
+        const prepare = (options: Record<string, unknown>) =>
+          aisdk.runSDK({ model, package: "@ai-sdk/openai-compatible", options })
+        const result = yield* prepare({ baseURL: " ", location: " ", project: "project" })
+        expect(result.options.baseURL).toBe(
+          "https://europe-west4-aiplatform.googleapis.com/v1/projects/project/locations/europe-west4/endpoints/openapi",
+        )
+        expect(result.options.location).toBe("europe-west4")
+        const exit = yield* prepare({ location: "east west" }).pipe(Effect.exit)
+        expect(String(exit)).toContain("Invalid Google Vertex location")
+        const explicit = yield* prepare({ location: "east west", baseURL: "https://vertex.example/v1" })
+        expect(explicit.options.baseURL).toBe("https://vertex.example/v1")
+      }),
+    ),
+  )
+
+  // kilocode_change end
   it.effect("trims model IDs before selecting language models", () =>
     Effect.gen(function* () {
       const plugin = yield* PluginV2.Service

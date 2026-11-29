@@ -4,7 +4,9 @@ import type { ImageAttachment } from "../hooks/useImageAttachments"
 import type { RevertPromptState } from "../context/session-utils"
 import { clearPromptDraftRoutes, pendingDraftKey, sessionDraftKey } from "./prompt-drafts"
 
-export const mentionDrafts = new Map<string, Pick<RevertPromptState, "paths" | "sessions">>()
+export type MentionOrigin = { path: string; directory: string } | RevertPromptState["files"][number]
+export type MentionDraft = Pick<RevertPromptState, "paths" | "sessions"> & { files?: MentionOrigin[] }
+export const mentionDrafts = new Map<string, MentionDraft>()
 export const drafts = new Map<string, string>()
 export const browserDrafts = new Map<string, BrowserReference[]>()
 export const reviewDrafts = new Map<string, ReviewCommentEntry[]>()
@@ -27,8 +29,11 @@ export function savePromptDraft(
   browsers: BrowserReference[] = [],
   contexts: CodeContext[] = [],
   pastes?: string[],
+  mentions?: MentionDraft,
 ) {
-  if (!text) mentionDrafts.delete(key)
+  if (text && mentions && [mentions.paths, mentions.sessions, mentions.files].some((items) => items?.length))
+    mentionDrafts.set(key, mentions)
+  else mentionDrafts.delete(key)
   if (text) drafts.set(key, text)
   else drafts.delete(key)
   if (comments.length > 0) reviewDrafts.set(key, comments)

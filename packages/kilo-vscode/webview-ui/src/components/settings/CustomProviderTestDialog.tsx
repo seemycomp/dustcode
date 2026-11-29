@@ -1,4 +1,6 @@
 import { Dialog } from "@kilocode/kilo-ui/dialog"
+import { useDialog } from "@kilocode/kilo-ui/context/dialog"
+import { bindProviderDialog, useProvider } from "../../context/provider"
 import { Spinner } from "@kilocode/kilo-ui/spinner"
 import { Show, createSignal, onCleanup, onMount } from "solid-js"
 import { useLanguage } from "../../context/language"
@@ -17,6 +19,7 @@ export function CustomProviderTestDialog(props: {
   request: Omit<TestCustomProviderModelMessage, "type" | "requestId">
 }) {
   const language = useLanguage()
+  bindProviderDialog(useProvider().scope, useDialog())
   const vscode = useVSCode()
   const rid = crypto.randomUUID()
   const [result, setResult] = createSignal<CustomProviderModelTestedMessage>()

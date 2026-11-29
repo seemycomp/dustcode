@@ -59,7 +59,6 @@ export const dict = {
   "chat.image.copy": "Copy image",
   "chat.image.download": "Download",
   "chat.image.open": "Open Image",
-  "chat.image.attach": "Attach image",
   "chat.image.remove": "Remove {{name}}",
   "chat.image.copyFailed": "Could not copy image",
   "chat.image.downloadFailed": "Could not download image",
@@ -843,26 +842,8 @@ export const dict = {
   "sidebar.topBar.profile": "Profile",
   "sidebar.topBar.settings": "Settings",
   "sidebar.session.newSession": "New Session",
-  "sidebar.session.newSession.tooltip": "Start a fresh conversation while keeping the current session intact.",
-  "sidebar.session.newWorktree": "New Worktree",
-  "sidebar.session.newWorktree.tooltip":
-    "Create an isolated git worktree to experiment safely, keep changes separated, and run parallel sessions without disrupting your current branch.",
-  "sidebar.session.configureWorktree.tooltip":
-    "Open the Agent Manager worktree dialog to configure a new worktree before creating it.",
   "sidebar.session.newWorktree.from": "New Worktree from",
-  "sidebar.session.currentBranch": "current branch",
   "sidebar.session.moveToWorktree": "Move to Worktree",
-  "sidebar.session.moveToWorktree.tooltip.empty":
-    "Move this conversation and your current local changes into a dedicated worktree for isolated follow-up work.",
-  "sidebar.session.moveToWorktree.tooltip.one":
-    "Move this conversation and 1 changed file into a dedicated worktree for isolated follow-up work.",
-  "sidebar.session.moveToWorktree.tooltip.other":
-    "Move this conversation and {{files}} changed files into a dedicated worktree for isolated follow-up work.",
-  "sidebar.session.progress.capturing": "Capturing changes...",
-  "sidebar.session.progress.creating": "Creating worktree...",
-  "sidebar.session.progress.setup": "Running setup...",
-  "sidebar.session.progress.transferring": "Transferring changes...",
-  "sidebar.session.progress.forking": "Starting session...",
   "sidebar.session.progress.failed": "Failed to continue in worktree",
 
   "ui.sessionTurn.cancel": "Cancel",
@@ -876,6 +857,7 @@ export const dict = {
   "ui.sessionTurn.status.consideringNextSteps": "Considering next steps...",
 
   "dialog.model.noProviders": "No providers",
+  "dialog.model.loadFailed": "Could not load models",
   "dialog.model.unavailable": "Kilo Gateway models unavailable",
 
   "prompt.placeholder.connecting": "Connecting to server...",
@@ -883,8 +865,6 @@ export const dict = {
   "prompt.placeholder.hint": "Type a message, @ to mention files... ({{key}} {{action}})",
   "prompt.placeholder.error": "Connection failed. Check the output panel or restart the extension.",
 
-  "context.usage.sessionCost": "Session cost",
-  "context.usage.olderSessions": "{{count}} older sessions",
   "context.stats.thisSession": "This session",
 
   "time.today": "Today",

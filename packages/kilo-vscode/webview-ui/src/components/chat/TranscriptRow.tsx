@@ -3,7 +3,7 @@ import { DiffChanges } from "@kilocode/kilo-ui/diff-changes"
 import { Button } from "@kilocode/kilo-ui/button"
 import { useI18n } from "@kilocode/kilo-ui/context/i18n"
 import type { AssistantMessage as SDKAssistantMessage, Part as SDKPart, SnapshotFileDiff } from "@kilocode/sdk/v2"
-import type { TranscriptRow } from "../../context/transcript-rows"
+import type { TranscriptAssistantRow, TranscriptRow } from "../../context/transcript-rows"
 import type { TimelineHighlight } from "../../utils/timeline/highlight"
 import { useSession } from "../../context/session"
 import { useServer } from "../../context/server"
@@ -15,6 +15,7 @@ import { ErrorDisplay, type ErrorDisplayProps } from "./ErrorDisplay"
 import { VscodeUserMessage } from "./VscodeUserMessage"
 import { formatDuration } from "../../utils/message-time"
 import { BasicTool } from "@kilocode/kilo-ui/basic-tool"
+import { createAutoScroll } from "@kilocode/kilo-ui/hooks"
 import { Icon } from "@kilocode/kilo-ui/icon"
 
 interface TranscriptRowViewProps {
@@ -35,6 +36,31 @@ interface TranscriptRowViewProps {
   onDisclosure?: (open: boolean) => void
 }
 
+const CompactionOutput: Component<{ row: TranscriptAssistantRow }> = (props) => {
+  const scroll = createAutoScroll({ working: () => props.row.compaction === "running" })
+  return (
+    <div data-component="compaction-output" data-scrollable ref={scroll.scrollRef} onScroll={scroll.handleScroll}>
+      <div ref={scroll.contentRef}>
+        <For each={props.row.parts}>
+          {(part) => (
+            <Show when={part.type !== "compaction"}>
+              <div data-slot="compaction-item">
+                {part.type === "tool"
+                  ? part.tool
+                  : part.type === "reasoning"
+                    ? "Thinking"
+                    : part.type === "text"
+                      ? part.text
+                      : "Context update"}
+              </div>
+            </Show>
+          )}
+        </For>
+      </div>
+    </div>
+  )
+}
+
 export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
   const session = useSession()
   const server = useServer()
@@ -46,6 +72,15 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
   createEffect(() => session.hydrateParts([props.row.message.id]))
 
   const open = () => vscode.postMessage({ type: "openChanges", turnId: props.row.message.id })
+
+  const label = (state: TranscriptAssistantRow["compaction"]) => {
+    if (state === "running") return language.t("ui.sessionTurn.status.compacting")
+    if (state === "completed") return i18n.t("ui.messagePart.compaction")
+    const title = language.t("settings.context.compaction.title")
+    if (state === "failed") return `${title}: ${i18n.t("ui.toolErrorCard.failed")}`
+    if (state === "interrupted") return `${title}: ${i18n.t("ui.message.interrupted")}`
+    return title
+  }
 
   return (
     <div
@@ -159,26 +194,10 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
                   icon="brain"
                   tool="compaction"
                   partID={row().key}
-                  trigger={<span data-slot="compaction-trigger">Compacting</span>}
-                  defaultOpen={row().live}
+                  trigger={<span data-slot="compaction-trigger">{label(row().compaction)}</span>}
+                  defaultOpen={row().compaction === "running"}
                 >
-                  <div data-component="compaction-output">
-                    <For each={row().parts}>
-                      {(part) => (
-                        <Show when={part.type !== "compaction"}>
-                          <div data-slot="compaction-item">
-                            {part.type === "tool"
-                              ? part.tool
-                              : part.type === "reasoning"
-                                ? "Thinking"
-                                : part.type === "text"
-                                  ? part.text
-                                  : "Context update"}
-                          </div>
-                        </Show>
-                      )}
-                    </For>
-                  </div>
+                  <CompactionOutput row={row()} />
                 </BasicTool>
               </div>
             </Show>

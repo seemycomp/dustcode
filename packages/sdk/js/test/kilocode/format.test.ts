@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -91,6 +91,25 @@ test.skipIf(process.platform !== "win32")("retries a transient Windows write loc
   }
   expect(await Bun.file(file).text()).toBe('export const value = "test"\n')
 })
+
+test.skipIf(process.platform !== "win32")(
+  "retries when Bun reports EUNKNOWN opening a generated file for writing",
+  async () => {
+    const dir = await fixture()
+    const file = join(dir, "src/v2/gen/sdk.gen.ts")
+    await Bun.write(file, "export const value = 'test';\n")
+    const write = spyOn(Bun, "write").mockImplementationOnce(async () => {
+      throw Object.assign(new Error("unknown error"), { code: "EUNKNOWN", syscall: "open" })
+    })
+    try {
+      await format(dir)
+      expect(write).toHaveBeenCalledTimes(2)
+    } finally {
+      write.mockRestore()
+    }
+    expect(await Bun.file(file).text()).toBe('export const value = "test"\n')
+  },
+)
 
 test.skipIf(process.platform !== "win32")("fails when a Windows write lock never clears", async () => {
   const dir = await fixture()

@@ -577,11 +577,6 @@
           "when": "true"
         },
         {
-          "command": "dustcode.plusButtonClicked",
-          "group": "navigation@0",
-          "when": "activeWebviewPanelId == dustcode.TabPanel && !dustcode.isCursor"
-        },
-        {
           "command": "dustcode.historyButtonClicked",
           "group": "navigation@1",
           "when": "activeWebviewPanelId == dustcode.TabPanel && !dustcode.isCursor"
@@ -1107,7 +1102,8 @@
         "dustcode.autoApprove.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Start Dustcode with the main auto-approve toggle enabled. When enabled, permission prompts are approved automatically. Sandbox escalation prompts are always excluded."
+          "scope": "application",
+          "description": "Automatically approve permission requests across all tracked projects, including already-pending requests. Set this in VS Code User settings; workspace settings are ignored. Sandbox escalation and skill shell prompts always require manual approval."
         },
         "dustcode.maxCost": {
           "type": "number",
@@ -1360,7 +1356,7 @@
     "ts-morph": "27.0.2",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.54.0",
-    "vite": "7.3.5",
+    "vite": "7.3.7",
     "vite-plugin-solid": "2.11.10"
   },
   "dependencies": {

@@ -151,7 +151,7 @@ export interface ModelSelectorBaseProps {
 }
 
 export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
-  const { connected, models, findModel, kiloUnavailable, failures } = useProvider()
+  const { connected, models, findModel, kiloUnavailable, failures, status } = useProvider()
   const language = useLanguage()
   const vscode = useVSCode()
   // Session context is optional — ModelSelectorBase is also used in Settings
@@ -892,6 +892,8 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
 
   const kiloModelFailure = createMemo(() => providerFailure(KILO_GATEWAY_ID, failures()))
   const noProvidersLabel = () => {
+    if (status() === "loading") return language.t("common.loading")
+    if (status() === "unavailable") return language.t("dialog.model.loadFailed")
     const failure = kiloModelFailure()
     if (failure) {
       const { key, vars } = providerFailureMessageKey(failure)
@@ -899,8 +901,9 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
     }
     return kiloUnavailable() ? language.t("dialog.model.unavailable") : language.t("dialog.model.noProviders")
   }
-  const triggerLabel = () =>
-    buildTriggerLabel(
+  const triggerLabel = () => {
+    if (status() === "unavailable" && !hasProviders()) return language.t("dialog.model.loadFailed")
+    return buildTriggerLabel(
       activeModel()?.name,
       activeModel()?.providerID,
       props.value,
@@ -913,6 +916,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
         notSet: language.t("dialog.model.notSet"),
       },
     )
+  }
   const label = () => props.label ?? language.t("dialog.model.select.title")
   const controlLabel = () => `${label()}: ${triggerLabel()}`
   const searchLabel = () => `${controlLabel()}. ${language.t("dialog.model.search.placeholder")}`

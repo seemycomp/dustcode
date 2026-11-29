@@ -108,6 +108,7 @@ export const ConfigProvider: ParentComponent = (props) => {
     speechToText: false,
   })
   const [loading, setLoading] = createSignal(true)
+  let expired = false
   const [draft, setDraft] = createSignal<Partial<Config>>({})
   const [globalDraft, setGlobalDraft] = createSignal<Partial<Config>>({})
   const [projectDraft, setProjectDraft] = createSignal<Partial<Config>>({})
@@ -169,7 +170,7 @@ export const ConfigProvider: ParentComponent = (props) => {
     if (message.type !== "shortcutContext") return
     setShortcuts({ bindings: message.bindings, selection: message.selection })
   })
-  const unsubscribe = vscode.onMessage((message: ExtensionMessage) => {
+  function receive(message: ExtensionMessage) {
     if (message.type === "configLoaded") {
       // Skip if a save is in-flight — a stale configLoaded must not overwrite
       // the optimistically-updated state while the write is being confirmed.
@@ -258,10 +259,17 @@ export const ConfigProvider: ParentComponent = (props) => {
       setSaved(hideRemovedMcp(message.config, removedMcp()))
       return
     }
-  })
+  }
+  // A fresh binding must not make an old project's unsaved draft writable again.
+  const unsubscribe = vscode.onMessage((message) => { if (!expired) receive(message) })
   const unsubscribeExpired = vscode.onMessage((message: ExtensionMessage) => {
     if (message.type !== "configBindingExpired") return
     setBindings({})
+    if (message.reason === "project-changed") {
+      setLoading(true)
+      setSaving(false)
+      expired = isDirty()
+    }
     if (isDirty()) {
       setSaveError({ message: "The Settings project changed. Discard or reload before saving." })
       return
@@ -412,6 +420,10 @@ export const ConfigProvider: ParentComponent = (props) => {
   }
 
   function saveConfig() {
+    if (expired) {
+      setSaveError({ message: "The Settings project changed. Discard or reload before saving." })
+      return
+    }
     const changes = draft()
     const globals = globalDraft()
     const projects = projectDraft()
@@ -454,6 +466,7 @@ export const ConfigProvider: ParentComponent = (props) => {
   }
 
   function discardConfig() {
+    expired = false
     setConfig(saved())
     setGlobalConfig(savedGlobal())
     setProjectConfig(savedProject())
@@ -463,6 +476,7 @@ export const ConfigProvider: ParentComponent = (props) => {
     setSettings(savedSettings())
     setSettingsDraft({})
     setSaveError(null)
+    if (loading()) vscode.postMessage({ type: "requestConfig" })
   }
 
   const value: ConfigContextValue = {

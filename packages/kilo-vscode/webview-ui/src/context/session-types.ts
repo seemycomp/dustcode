@@ -155,7 +155,7 @@ export interface SessionContextValue {
   refreshMcpBundles: () => void
   selectedAgent: (sessionID?: string) => string
   submission: (sessionID?: string) => { model?: ModelSelection; variant?: string; agent?: string }
-  selectAgent: (name: string, sessionID?: string) => void
+  selectAgent: (name: string, sessionID?: string, keepModel?: boolean) => void
   getSessionAgent: (sessionID: string) => string
   setSessionModel: (sessionID: string, providerID: string, modelID: string) => void
   setSessionAgent: (sessionID: string, name: string) => void

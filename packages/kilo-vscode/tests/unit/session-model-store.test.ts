@@ -5,6 +5,7 @@ import {
   type ResolveEnv,
   applyModel,
   getAgentModel,
+  getCarriedModel,
   getPick,
   getSelected,
   getSessionModel,
@@ -76,7 +77,7 @@ describe("per-scope per-agent model selection", () => {
     expect(getSessionModel(store, e, "session-b", "code")).toEqual(gpt)
   })
 
-  it("picks are per agent within a scope, so switching agents re-resolves", () => {
+  it("resolves a requested agent using its own pick or configured model", () => {
     let store = emptyStore()
     const e = env({ getModeModel: (agent) => (agent === "plan" ? gpt : null) })
 
@@ -87,6 +88,29 @@ describe("per-scope per-agent model selection", () => {
     expect(getSelected(store, e, "session-a", "plan")).toEqual(gpt)
     // Switching back restores the code pick.
     expect(getSelected(store, e, "session-a", "code")).toEqual(claude)
+  })
+
+  it.each([COMPOSER, "sidebar-pending:draft", "ses_chat"])(
+    "carries the current model over a different target pick in %s",
+    (id) => {
+      const e = env({ getModeModel: (agent) => (agent === "plan" ? gpt : claude) })
+      const store = { ...emptyStore(), ...applyModel(emptyStore(), "plan", personal, id) }
+
+      expect(getSelected(store, e, id, "plan")).toEqual(personal)
+      expect(getCarriedModel(store, e, id, "code", "plan")).toEqual(claude)
+    },
+  )
+
+  it("carries a manually picked model over the target mode's default", () => {
+    const e = env({ getModeModel: () => gpt })
+    const store = { ...emptyStore(), ...applyModel(emptyStore(), "code", claude, COMPOSER) }
+    expect(getCarriedModel(store, e, COMPOSER, "code", "plan")).toEqual(claude)
+  })
+
+  it("does not create a model override when nothing is selected or the model is already the same", () => {
+    const store = emptyStore()
+    expect(getCarriedModel(store, env({ ready: false }), COMPOSER, "code", "plan")).toBeUndefined()
+    expect(getCarriedModel(store, env(), COMPOSER, "code", "plan")).toBeUndefined()
   })
 
   it("applyModel preserves the other agents' picks in the scope", () => {

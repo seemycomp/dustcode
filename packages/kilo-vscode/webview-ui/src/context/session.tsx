@@ -82,7 +82,7 @@ import {
 } from "./session-utils"
 import { Identifier } from "../utils/id"
 import { resolveModelSelection } from "./model-selection"
-import { COMPOSER, getAgentModel, getSelected } from "./session-model-store"
+import { COMPOSER, getAgentModel, getCarriedModel, getSelected } from "./session-model-store"
 import { isModelValid } from "./provider-utils"
 import { createSessionRecovery } from "./session-recovery"
 import { errorIDs, preserveSessionErrors, withoutResolvedSessionErrors } from "./session-errors"
@@ -584,7 +584,7 @@ export const SessionProvider: ParentComponent = (props) => {
   function selectKiloModel(modelID?: string, agent?: string) {
     if (!modelID && !agent) return
     setPendingKiloModel({ ...(modelID && { modelID }), ...(agent && { agent }), after: catalog() })
-    if (modelID) vscode.postMessage({ type: "requestProviders" })
+    if (modelID) vscode.postMessage({ type: "requestProviders", refresh: true })
   }
 
   const unsubKiloModel = vscode.onMessage((message: ExtensionMessage) => {
@@ -720,7 +720,7 @@ export const SessionProvider: ParentComponent = (props) => {
         handlePermissionResolved(message.permissionID)
         break
       case "permissionError":
-        handlePermissionError(message.permissionID, message.stale)
+        handlePermissionError(message.permissionID, message.stale, message.reason)
         break
     }
   })
@@ -939,7 +939,7 @@ export const SessionProvider: ParentComponent = (props) => {
         break
 
       case "questionError":
-        handleQuestionError(message.requestID)
+        handleQuestionError(message.requestID, message.reason)
         break
 
       case "clearPendingPrompts":
@@ -967,12 +967,7 @@ export const SessionProvider: ParentComponent = (props) => {
         break
 
       case "sessionDeleted":
-        handleSessionDeleted(message.sessionID)
-        setDismissals(
-          produce((map) => {
-            delete map[message.sessionID]
-          }),
-        )
+        confirmSessionDeleted(message.sessionID, message.projectId)
         break
 
       case "messageRemoved":
@@ -1569,7 +1564,7 @@ export const SessionProvider: ParentComponent = (props) => {
     })
   }
 
-  function handlePermissionError(permissionID: string, stale?: boolean) {
+  function handlePermissionError(permissionID: string, stale?: boolean, reason?: string) {
     setRespondingPermissions((prev) => {
       if (!prev.has(permissionID)) return prev
       const next = new Set(prev)
@@ -1583,7 +1578,7 @@ export const SessionProvider: ParentComponent = (props) => {
     }
     showToast({
       variant: "error",
-      title: language.t("settings.permissions.toast.updateFailed.title"),
+      title: reason ?? language.t("settings.permissions.toast.updateFailed.title"),
     })
   }
 
@@ -1607,8 +1602,9 @@ export const SessionProvider: ParentComponent = (props) => {
     })
   }
 
-  function handleQuestionError(requestID: string) {
+  function handleQuestionError(requestID: string, reason?: string) {
     setQuestionErrors((prev) => new Set(prev).add(requestID))
+    if (reason) showToast({ variant: "error", title: reason })
   }
 
   function handleSuggestionRequest(suggestion: SuggestionRequest) {
@@ -1898,6 +1894,18 @@ export const SessionProvider: ParentComponent = (props) => {
     setSessionsProject(hasMore ? undefined : projectId)
   }
 
+  function confirmSessionDeleted(id: string, project?: string) {
+    const active = sessionsProject()
+    if (project && active && project !== active) return
+    if (id === currentSessionID() || id === draftSessionID()) setUserClearedSession(true)
+    handleSessionDeleted(id)
+    setDismissals(
+      produce((map) => {
+        delete map[id]
+      }),
+    )
+  }
+
   function handleSessionDeleted(sessionID: string) {
     removedSessions.add(sessionID)
     pendingOptimistic.delete(sessionID)
@@ -2092,14 +2100,14 @@ export const SessionProvider: ParentComponent = (props) => {
     vscode.postMessage({ type: "loadMessages", sessionID: session.id, mode: "replace", limit: MESSAGE_PAGE_LIMIT })
   }
 
-  // Actions
-  function selectAgent(name: string, sessionID?: string) {
-    const id = sessionID ?? currentSessionID()
-    if (id && id !== COMPOSER) {
-      setStore("agentSelections", id, name)
-      return
-    }
-    setPendingAgentSelection(name)
+  function selectAgent(name: string, sessionID?: string, keep = false) {
+    const id = sessionID ?? currentSessionID() ?? COMPOSER
+    const model = keep ? getCarriedModel(preferences(), environment(), id, agentForScope(id), name) : undefined
+    batch(() => {
+      if (model) setPick(id, name, { ...model })
+      if (id !== COMPOSER) return setStore("agentSelections", id, name)
+      setPendingAgentSelection(name)
+    })
   }
 
   // A fresh draft continues the no-session composer's picks and effort.
@@ -2694,20 +2702,6 @@ export const SessionProvider: ParentComponent = (props) => {
       console.warn("[Dustcode] Cannot delete session: not connected")
       return
     }
-    // Optimistically remove from the list so the UI updates immediately
-    setStore(
-      "sessions",
-      produce((sessions) => {
-        delete sessions[id]
-      }),
-    )
-    setLoaded((prev) => {
-      if (!prev.has(id)) return prev
-      const next = new Set(prev)
-      next.delete(id)
-      return next
-    })
-    if (id === currentSessionID() || id === draftSessionID()) setUserClearedSession(true)
     vscode.postMessage({ type: "deleteSession", sessionID: id })
   }
 
@@ -2815,12 +2809,11 @@ export const SessionProvider: ParentComponent = (props) => {
     // Restore the reverted user message's prompt text and attachments into the
     // input. Dispatch as a window message so PromptInput picks it up via onMessage.
     const state = revertPromptState(getParts(messageID))
-    const { text, paths, sessions, images, review, browser } = state
     // Paths carry the attachments' exact locations so PromptInput can seed them
     // directly rather than re-deriving mentions from the text via regex, which
     // truncates at the first space in a filename (see PromptInput's
     // setChatBoxMessage handler).
-    window.postMessage({ type: "setChatBoxMessage", text, paths, sessions, images, review, browser }, window.origin)
+    window.postMessage({ type: "setChatBoxMessage", ...state }, window.origin)
     vscode.postMessage({ type: "revertSession", sessionID: id, messageID, partID })
   }
 

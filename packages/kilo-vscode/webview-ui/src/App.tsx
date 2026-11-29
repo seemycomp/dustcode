@@ -358,7 +358,7 @@ const AppContent: Component = () => {
       scope: id,
       direction,
       selected: session.selectedAgent,
-      select: session.selectAgent,
+      select: (name, scope) => session.selectAgent(name, scope, true),
     })
   }
 

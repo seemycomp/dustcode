@@ -102,6 +102,17 @@ export class ProjectContexts {
     return this.contexts.values()
   }
 
+  directories(): string[] {
+    const dirs = new Set(this.opts.registry.list().map((project) => project.root))
+    const root = this.pinned()?.root
+    if (root) dirs.add(root)
+    for (const ctx of this.contexts.values()) {
+      dirs.add(ctx.root)
+      for (const wt of ctx.peekState()?.getWorktrees() ?? []) dirs.add(wt.path)
+    }
+    return [...dirs]
+  }
+
   /** The context that owns a directory: its root or one of its worktree paths. */
   byDirectory(dir: string): ProjectContext | undefined {
     for (const ctx of this.contexts.values()) {

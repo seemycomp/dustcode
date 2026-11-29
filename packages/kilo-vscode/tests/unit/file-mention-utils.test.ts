@@ -422,6 +422,18 @@ describe("buildTextAfterMentionSelect", () => {
 })
 
 describe("buildFileAttachments", () => {
+  it.each(["", "  ", "project", "C:project", "//server"])("does not resolve attachments against unknown root %j", (dir) => {
+    expect(buildFileAttachments("@note.txt", new Set(["note.txt"]), dir)).toEqual([])
+  })
+
+  it.each([
+    ["/", "file:///note.txt"],
+    ["C:/", "file:///C:/note.txt"],
+    ["\\\\server\\share", "file://server/share/note.txt"],
+  ])("accepts filesystem root %s", (dir, url) => {
+    expect(buildFileAttachments("@note.txt", new Set(["note.txt"]), dir).map((file) => file.url)).toEqual([url])
+  })
+
   it("returns empty array for empty paths set", () => {
     expect(buildFileAttachments("hello @foo.ts", new Set(), "/workspace")).toEqual([])
   })

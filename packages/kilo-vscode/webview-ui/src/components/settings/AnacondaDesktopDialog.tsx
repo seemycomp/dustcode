@@ -8,7 +8,7 @@ import { showToast } from "@kilocode/kilo-ui/toast"
 import type { AnacondaDesktopStatus } from "@kilocode/sdk/v2/client"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { useLanguage } from "../../context/language"
-import { useProvider } from "../../context/provider"
+import { bindProviderDialog, useProvider } from "../../context/provider"
 import { useVSCode } from "../../context/vscode"
 import { createAnacondaDesktopAction } from "../../utils/anaconda-desktop-action"
 
@@ -23,6 +23,7 @@ function AnacondaDesktopDialog(props: AnacondaDesktopDialogProps) {
   const dialog = useDialog()
   const language = useLanguage()
   const provider = useProvider()
+  const scope = bindProviderDialog(provider.scope, dialog)
   const vscode = useVSCode()
   const action = createAnacondaDesktopAction(vscode)
   const [status, setStatus] = createSignal<AnacondaDesktopStatus | undefined>(props.status)
@@ -37,7 +38,7 @@ function AnacondaDesktopDialog(props: AnacondaDesktopDialogProps) {
     setChecking(true)
     setError()
     action.send(
-      { type: "anacondaDesktopStatus" },
+      { type: "anacondaDesktopStatus", scope },
       {
         onStatus: (message) => {
           setChecking(false)
@@ -61,7 +62,7 @@ function AnacondaDesktopDialog(props: AnacondaDesktopDialogProps) {
     setOpening(true)
     setError()
     action.send(
-      { type: "anacondaDesktopOpen" },
+      { type: "anacondaDesktopOpen", scope },
       {
         onOpened: () => setOpening(false),
         onError: (message) => {
@@ -81,7 +82,7 @@ function AnacondaDesktopDialog(props: AnacondaDesktopDialogProps) {
     setSyncing(true)
     setError()
     action.send(
-      { type: "anacondaDesktopSync", acknowledgeToolLimitations: acknowledge },
+      { type: "anacondaDesktopSync", scope, acknowledgeToolLimitations: acknowledge },
       {
         onSynced: () => {
           showToast({

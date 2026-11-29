@@ -13,6 +13,15 @@ const api = {
     if (message.type === "acknowledgeSession") {
       queueMicrotask(() => post({ ...message, type: "sessionAcknowledged" }))
     }
+    if (message.type === "requestNotifications") {
+      queueMicrotask(() =>
+        post({
+          type: "notificationsLoaded",
+          notifications: [{ id: "fixture", title: "Fixture", message: "" }],
+          dismissedIds: ["fixture"],
+        }),
+      )
+    }
   },
   getState: () => undefined,
   setState: () => {},
@@ -69,6 +78,8 @@ const { PromptInput } = await import("../../webview-ui/src/components/chat/Promp
 const { IndexingProvider } = await import("../../webview-ui/src/context/indexing")
 const { MemoryProvider } = await import("../../webview-ui/src/context/memory")
 const { SpeechToTextModelsProvider } = await import("../../webview-ui/src/context/speech-to-text-models")
+const { TranscriptSearchProvider } = await import("../../webview-ui/src/context/transcript-search")
+const { DialogProvider } = await import("@kilocode/kilo-ui/context/dialog")
 const { drafts, imageDrafts, reviewDrafts, browserDrafts, savePromptDraft } = await import(
   "../../webview-ui/src/utils/draft-store"
 )
@@ -217,13 +228,7 @@ const Probe = () => {
         />
       </Show>
       <Show when={composer()}>
-        <IndexingProvider>
-          <MemoryProvider>
-            <SpeechToTextModelsProvider>
-              <PromptInput boxId="acceptance" />
-            </SpeechToTextModelsProvider>
-          </MemoryProvider>
-        </IndexingProvider>
+        <PromptInput boxId="acceptance" />
       </Show>
     </DragDropProvider>
   )
@@ -242,7 +247,17 @@ const dispose = render(
             <LanguageContext.Provider value={language as never}>
               <NotificationsProvider>
                 <SessionProvider>
-                  <Probe />
+                  <IndexingProvider>
+                    <MemoryProvider>
+                      <SpeechToTextModelsProvider>
+                        <TranscriptSearchProvider>
+                          <DialogProvider>
+                            <Probe />
+                          </DialogProvider>
+                        </TranscriptSearchProvider>
+                      </SpeechToTextModelsProvider>
+                    </MemoryProvider>
+                  </IndexingProvider>
                 </SessionProvider>
               </NotificationsProvider>
             </LanguageContext.Provider>
@@ -283,7 +298,7 @@ const card = (expected: string) => {
   const icon = host.querySelector('[data-sidebar-id="worktree"] .am-wt-icon')
   assert(icon)
   assert.equal(icon.getAttribute("data-activity"), expected)
-  assert.equal(!!icon.querySelector('[data-component="spinner"]'), expected === "busy" || expected === "retry")
+  assert.equal(!!icon.querySelector('use[href$="dot-grid"]'), expected === "busy" || expected === "retry")
 }
 const check = async (id: string, expected: string) => {
   await settle()
@@ -295,7 +310,7 @@ const check = async (id: string, expected: string) => {
   const tab = host.querySelector(`[data-tab-id="${id}"] [data-activity]`)
   if (id === "root" || id === "background") {
     assert(tab, `Missing rendered tab for ${id}`)
-    assert.equal(!!tab.querySelector('[data-component="spinner"]'), expected === "busy" || expected === "retry")
+    assert.equal(!!tab.querySelector('use[href$="dot-grid"]'), expected === "busy" || expected === "retry")
   }
   if (inspector() && (id === "task-child" || id === "task-grand")) {
     assert(tab, `Missing rendered subagent tab for ${id}`)
@@ -436,6 +451,7 @@ try {
   ) => {
     await emit({
       type: "providersLoaded",
+      scope: "fixture",
       organizationId,
       ready,
       providers: {
@@ -1407,6 +1423,7 @@ try {
     if (phase === "empty")
       await emit({
         type: "providersLoaded",
+        scope: "fixture",
         ready: true,
         providers: {},
         connected: [],

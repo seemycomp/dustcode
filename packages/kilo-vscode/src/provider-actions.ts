@@ -50,8 +50,38 @@ function same(a: unknown, b: unknown): boolean {
   return akeys.every((key, index) => key === bkeys[index] && same(a[key], b[key]))
 }
 
+type Catalog = { result: ReturnType<typeof readProviderData>; expires: number }
+const catalogs = new WeakMap<KiloClient, Map<string, Catalog>>()
+
+export function invalidateProviderData(client: KiloClient): void {
+  catalogs.delete(client)
+}
+
+/** Share recent provider data across views of the same backend and directory. */
+export function fetchProviderData(client: KiloClient, dir: string, reuse = false) {
+  const cache = catalogs.get(client) ?? new Map<string, Catalog>()
+  catalogs.set(client, cache)
+  const current = cache.get(dir)
+  if (reuse && current && current.expires > Date.now()) return current.result
+
+  const entry = { result: readProviderData(client, dir), expires: Infinity }
+  cache.delete(dir)
+  cache.set(dir, entry)
+  const oldest = cache.keys().next().value
+  if (cache.size > 4 && oldest !== undefined) cache.delete(oldest)
+
+  const drop = () => {
+    if (cache.get(dir) === entry) cache.delete(dir)
+  }
+  void entry.result.then((data) => {
+    if (!data.ready || data.unavailable || data.response.failed?.length) return drop()
+    entry.expires = Date.now() + 60_000
+  }, drop)
+  return entry.result
+}
+
 /** Fetch provider availability and authentication state without exposing stored credentials. */
-export async function fetchProviderData(client: KiloClient, dir: string) {
+async function readProviderData(client: KiloClient, dir: string) {
   const authRequest =
     typeof client.provider.auth === "function"
       ? client.provider
@@ -150,8 +180,10 @@ export function buildActionContext(
   errFn: (err: unknown) => string,
   dir: string,
   refresh: () => Promise<void>,
+  current: () => boolean,
 ): ActionContext {
   return {
+    current,
     client,
     postMessage: post,
     getErrorMessage: errFn,
@@ -221,6 +253,7 @@ type SetCachedConfig = (msg: unknown) => void
 type AuthMetadata = Record<string, string>
 
 interface ActionContext {
+  current: () => boolean
   client: KiloClient
   postMessage: PostMessage
   getErrorMessage: GetErrorMessage
@@ -403,6 +436,7 @@ export async function disconnectProvider(
   if (!id) return
   try {
     const config = await configs(ctx)
+    if (!ctx.current()) return
     const cfg = config.global.provider?.[id]
     const effective = config.merged.provider?.[id]
     const configured = !!cfg || !!effective
@@ -491,6 +525,7 @@ export async function saveCustomProvider(
     const existing = (globalConfig.provider as Record<string, unknown> | undefined)?.[id]
     const patch = withCustomProviderDeletions(existing, sanitized.value)
     signal.throwIfAborted()
+    if (!ctx.current()) return
     stage = "write configuration"
     await ctx.client.global.config.update(
       {

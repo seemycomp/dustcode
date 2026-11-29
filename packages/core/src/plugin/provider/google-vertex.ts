@@ -1,6 +1,17 @@
 import { Effect } from "effect"
 import { define } from "../internal"
 import { ProviderV2 } from "../../provider"
+// kilocode_change start
+import {
+  dropBlankEndpoint,
+  isVertexRequest,
+  normalizeVertexLocation,
+  parseVertexLocation,
+  resolveVertexLocation,
+  vertexEndpointDerived,
+  vertexTemplate,
+} from "../../kilocode/provider-endpoint"
+// kilocode_change end
 
 function resolveProject(options: Record<string, any>) {
   // models.dev advertises GOOGLE_VERTEX_PROJECT for Vertex, while Google SDKs
@@ -11,16 +22,6 @@ function resolveProject(options: Record<string, any>) {
     process.env.GOOGLE_CLOUD_PROJECT ??
     process.env.GCP_PROJECT ??
     process.env.GCLOUD_PROJECT
-  )
-}
-
-function resolveLocation(options: Record<string, any>) {
-  return (
-    options.location ??
-    process.env.GOOGLE_VERTEX_LOCATION ??
-    process.env.GOOGLE_CLOUD_LOCATION ??
-    process.env.VERTEX_LOCATION ??
-    "us-central1"
   )
 }
 
@@ -38,21 +39,23 @@ function replaceVertexVars(value: string, project: string | undefined, location:
     .replaceAll("${GOOGLE_VERTEX_ENDPOINT}", vertexEndpoint(location))
 }
 
-function authFetch(fetchWithRuntimeOptions?: unknown) {
+// kilocode_change start - inspect the outgoing URL before touching ambient credentials
+function authFetch(runtime?: unknown) {
   // Native Vertex SDKs handle ADC internally. OpenAI-compatible Vertex endpoints
   // do not, so inject a Google access token into their fetch path.
   return async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const send = typeof runtime === "function" ? runtime : fetch
+    if (!isVertexRequest(input)) return send(input, init)
     const { GoogleAuth } = await import("google-auth-library")
     const auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/cloud-platform"] })
     const client = await auth.getClient()
     const token = await client.getAccessToken()
-    const headers = new Headers(init?.headers)
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
     headers.set("Authorization", `Bearer ${token.token}`)
-    return typeof fetchWithRuntimeOptions === "function"
-      ? fetchWithRuntimeOptions(input, { ...init, headers })
-      : fetch(input, { ...init, headers })
+    return send(input, { ...init, headers })
   }
 }
+// kilocode_change end
 
 export const GoogleVertexPlugin = define({
   id: "google-vertex",
@@ -70,16 +73,19 @@ export const GoogleVertexPlugin = define({
           )
             continue
           const project = resolveProject(item.provider.request.body)
-          const location = String(resolveLocation(item.provider.request.body))
+          // kilocode_change start - leave invalid catalog inputs for selected-model validation
+          const location = normalizeVertexLocation(
+            resolveVertexLocation(item.provider.request.body.location, process.env, "google-vertex"),
+          )
+          // kilocode_change end
           evt.provider.update(item.provider.id, (provider) => {
             if (project) provider.request.body.project = project
-            provider.request.body.location = location
-            if (provider.api.type === "aisdk" && provider.api.url) {
+            // kilocode_change start
+            if (location) provider.request.body.location = location
+            if (location && provider.api.type === "aisdk" && provider.api.url) {
               provider.api.url = replaceVertexVars(provider.api.url, project, location)
             }
-            if (provider.api.type === "aisdk" && provider.api.package.includes("@ai-sdk/openai-compatible")) {
-              provider.request.body.fetch = authFetch(provider.request.body.fetch)
-            }
+            // kilocode_change end
           })
         }
       }),
@@ -87,13 +93,29 @@ export const GoogleVertexPlugin = define({
     yield* ctx.aisdk.sdk(
       Effect.fn(function* (evt) {
         if (evt.model.providerID === ProviderV2.ID.googleVertex && evt.package.includes("@ai-sdk/openai-compatible")) {
+          // kilocode_change start - resolve catalog templates only after checking the region
+          dropBlankEndpoint(evt.options)
+          if (vertexEndpointDerived(evt.options.baseURL)) {
+            const location = parseVertexLocation(
+              resolveVertexLocation(evt.options.location, process.env, "google-vertex"),
+            )
+            const project = resolveProject(evt.options)
+            const url = evt.options.baseURL ?? (project ? vertexTemplate : undefined)
+            evt.options.location = location
+            if (url) evt.options.baseURL = replaceVertexVars(url, project, location)
+          }
+          // kilocode_change end
           evt.options.fetch = authFetch(evt.options.fetch)
           return
         }
         if (evt.package !== "@ai-sdk/google-vertex") return
         const mod = yield* Effect.promise(() => import("@ai-sdk/google-vertex"))
         const project = resolveProject(evt.options)
-        const location = resolveLocation(evt.options)
+        // kilocode_change start
+        dropBlankEndpoint(evt.options)
+        const raw = resolveVertexLocation(evt.options.location, process.env, "google-vertex")
+        const location = vertexEndpointDerived(evt.options.baseURL) ? parseVertexLocation(raw) : raw
+        // kilocode_change end
         const options = { ...evt.options }
         delete options.fetch
         evt.sdk = mod.createVertex({
@@ -125,14 +147,14 @@ export const GoogleVertexAnthropicPlugin = define({
             process.env.GOOGLE_CLOUD_PROJECT ??
             process.env.GCP_PROJECT ??
             process.env.GCLOUD_PROJECT
-          const location =
-            item.provider.request.body.location ??
-            process.env.GOOGLE_CLOUD_LOCATION ??
-            process.env.VERTEX_LOCATION ??
-            "global"
+          // kilocode_change start
+          const location = normalizeVertexLocation(
+            resolveVertexLocation(item.provider.request.body.location, process.env, "google-vertex-anthropic"),
+          )
+          // kilocode_change end
           evt.provider.update(item.provider.id, (provider) => {
             if (project) provider.request.body.project = project
-            provider.request.body.location = location
+            if (location) provider.request.body.location = location // kilocode_change
           })
         }
       }),
@@ -145,10 +167,11 @@ export const GoogleVertexAnthropicPlugin = define({
           typeof evt.options.project === "string"
             ? evt.options.project
             : (process.env.GOOGLE_CLOUD_PROJECT ?? process.env.GCP_PROJECT ?? process.env.GCLOUD_PROJECT)
-        const location =
-          typeof evt.options.location === "string"
-            ? evt.options.location
-            : (process.env.GOOGLE_CLOUD_LOCATION ?? process.env.VERTEX_LOCATION ?? "global")
+        // kilocode_change start
+        dropBlankEndpoint(evt.options)
+        const raw = resolveVertexLocation(evt.options.location, process.env, "google-vertex-anthropic")
+        const location = vertexEndpointDerived(evt.options.baseURL) ? parseVertexLocation(raw) : raw
+        // kilocode_change end
         evt.sdk = mod.createVertexAnthropic({
           ...evt.options,
           project,

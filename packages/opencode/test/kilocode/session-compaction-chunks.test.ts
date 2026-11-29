@@ -851,20 +851,9 @@ describe("KiloCompactionChunks", () => {
 
           expect(result).toBe("continue")
           expect(captured.length).toBeGreaterThan(0)
-          // Negative assertion (the bug surfacing):
-          // maxOutputTokens must not appear in agent.options that the
-          // worker hands to the LLM. Today a strict OpenAI-compatible
-          // upstream rejects that field with
-          // Unsupported parameter(s): maxOutputTokens`.
           for (const c of captured) {
             expect(c.opts.maxOutputTokens).toBeUndefined()
-          }
-          // Positive assertion (budget preserved through an independent path):
-          // the constrained model still threads a tightened output limit
-          // through to every worker. If a future "fix" accidentally severs
-          // the only budget source along with the leak, this fails.
-          for (const c of captured) {
-            expect(c.modelLimitOutput).toBeLessThanOrEqual(outputTokenMax)
+            expect(c.modelLimitOutput).toBe(outputTokenMax)
           }
         } finally {
           await rt.dispose()

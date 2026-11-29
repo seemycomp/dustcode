@@ -8,10 +8,14 @@ import type { GitStatsSource } from "../../src/agent-manager/git-stats-snapshot"
 import { Semaphore } from "../../src/agent-manager/semaphore"
 import type { Worktree } from "../../src/agent-manager/WorktreeStateManager"
 import type { WorktreeDiffEntry } from "../../src/agent-manager/types"
+import { binary } from "../fixtures/git"
+import { deadline } from "../fixtures/deadline"
+
+const timeout = process.platform === "win32" ? 45_000 : 5_000
 
 function run(dir: string, args: string[]): void {
   const result = Bun.spawnSync({
-    cmd: ["git", ...args],
+    cmd: [binary, ...args],
     cwd: dir,
     stdout: "pipe",
     stderr: "pipe",
@@ -99,7 +103,7 @@ class RecordingGitOps extends GitOps {
   aheadCalls = 0
 
   constructor() {
-    super({ log: () => undefined })
+    super({ log: () => undefined, binary })
   }
 
   override execGitBuffer(args: string[], cwd: string): Promise<ExecBufferResult> {
@@ -115,6 +119,35 @@ class RecordingGitOps extends GitOps {
   override aheadBehind(cwd: string, base: string): Promise<{ ahead: number; behind: number }> {
     this.aheadCalls++
     return super.aheadBehind(cwd, base)
+  }
+}
+
+// stop() cancels the next tick, not the Git commands already using the repository.
+// Observe completed ticks so neither assertions nor teardown race those commands.
+async function until(poller: GitStatsPoller, git: GitOps, check: () => boolean, ms = 20_000) {
+  const tick = poller["poll"].bind(poller)
+  const done = Promise.withResolvers<void>()
+  let pending = Promise.resolve()
+  poller["poll"] = () =>
+    (pending = tick()
+      .then(() => {
+        if (check()) done.resolve()
+      })
+      .catch(done.reject))
+  try {
+    poller.setEnabled(true)
+    await deadline(
+      () => done.promise,
+      () => {
+        git.dispose()
+        done.resolve()
+      },
+      process.platform === "win32" ? ms : 3_000,
+    )
+  } finally {
+    poller.stop()
+    await pending
+    poller["poll"] = tick
   }
 }
 
@@ -181,9 +214,8 @@ describe("GitStatsPoller", () => {
           }),
       )
 
-      pollers.forEach((poller) => poller.setEnabled(true))
-      await Promise.all(recorders.map((git) => waitFor(() => git.aheadCalls >= 2, 2_000)))
-      pollers.forEach((poller) => poller.stop())
+      const checks = pollers.map((poller, i) => until(poller, recorders[i]!, () => recorders[i]!.aheadCalls >= 2))
+      await Promise.all(checks).finally(() => Promise.allSettled(checks))
 
       for (const [index, git] of recorders.entries()) {
         expect(git.worktreeCalls).toBe(0)
@@ -194,7 +226,7 @@ describe("GitStatsPoller", () => {
     } finally {
       await Promise.all(roots.map((root) => fs.promises.rm(root, { recursive: true, force: true })))
     }
-  })
+  }, timeout)
 
   it("falls back to worktree listing and aheadBehind for detached worktrees", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "gsp-fallback-"))
@@ -225,9 +257,7 @@ describe("GitStatsPoller", () => {
         git,
       })
 
-      poller.setEnabled(true)
-      await waitFor(() => git.worktreeCalls >= 1 && git.aheadCalls >= 2, 2_000)
-      poller.stop()
+      await until(poller, git, () => git.worktreeCalls >= 1 && git.aheadCalls >= 2)
 
       expect(git.commands.filter((item) => item.args[0] === "for-each-ref")).toHaveLength(1)
       expect(git.worktreeCalls).toBe(1)
@@ -235,7 +265,7 @@ describe("GitStatsPoller", () => {
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true })
     }
-  })
+  }, timeout)
 
   it("falls back to worktree listing when ref metadata is incomplete", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "gsp-incomplete-"))
@@ -264,42 +294,24 @@ describe("GitStatsPoller", () => {
         git,
       })
 
-      poller.setEnabled(true)
-      await waitFor(() => git.worktreeCalls >= 1, 2_000)
-      poller.stop()
+      await until(poller, git, () => git.worktreeCalls >= 1)
 
       expect(git.worktreeCalls).toBe(1)
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true })
     }
-  })
+  }, timeout)
 
   it("uses only status and shared snapshots on an unchanged second poll", async () => {
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "gsp-optimized-"))
     try {
-      const run = (args: string[]) => {
-        const result = Bun.spawnSync({
-          cmd: ["git", ...args],
-          cwd: root,
-          stdout: "pipe",
-          stderr: "pipe",
-          env: {
-            ...process.env,
-            GIT_AUTHOR_NAME: "Test",
-            GIT_AUTHOR_EMAIL: "test@example.com",
-            GIT_COMMITTER_NAME: "Test",
-            GIT_COMMITTER_EMAIL: "test@example.com",
-          },
-        })
-        if (result.exitCode !== 0) throw new Error(Buffer.from(result.stderr).toString("utf8"))
-      }
-      run(["init", "-b", "main"])
+      run(root, ["init", "-b", "main"])
       await fs.promises.writeFile(path.join(root, "file.txt"), "one\n")
-      run(["add", "."])
-      run(["commit", "-m", "base"])
-      run(["remote", "add", "origin", "."])
-      run(["update-ref", "refs/remotes/origin/main", "HEAD"])
-      run(["branch", "--set-upstream-to=origin/main", "main"])
+      run(root, ["add", "."])
+      run(root, ["commit", "-m", "base"])
+      run(root, ["remote", "add", "origin", "."])
+      run(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+      run(root, ["branch", "--set-upstream-to=origin/main", "main"])
 
       const git = new RecordingGitOps()
       const poller = new GitStatsPoller({
@@ -312,48 +324,34 @@ describe("GitStatsPoller", () => {
         git,
       })
 
-      poller.setEnabled(true)
-      await waitFor(() => git.commands.filter((item) => item.args.includes("--porcelain=v2")).length >= 2, 2_000)
-      const statuses = git.commands
-        .map((item, index) => ({ ...item, index }))
-        .filter((item) => item.args.includes("--porcelain=v2"))
-      const second = git.commands.slice(statuses[1]!.index - 1)
-      expect(second.filter((item) => item.args.includes("diff"))).toHaveLength(0)
-      expect(git.aheadCalls).toBe(1)
+      let edit: number | undefined
+      await until(poller, git, () => {
+        if (edit !== undefined) return git.commands.slice(edit).some((item) => item.args.includes("diff"))
+        const statuses = git.commands
+          .map((item, index) => ({ ...item, index }))
+          .filter((item) => item.args.includes("--porcelain=v2"))
+        if (statuses.length < 2) return false
+        const second = git.commands.slice(statuses[1]!.index - 1)
+        expect(second.filter((item) => item.args.includes("diff"))).toHaveLength(0)
+        expect(git.aheadCalls).toBe(1)
 
-      const diffs = git.commands.filter((item) => item.args.includes("diff")).length
-      await fs.promises.writeFile(path.join(root, "file.txt"), "changed and larger\n")
-      await waitFor(() => git.commands.filter((item) => item.args.includes("diff")).length > diffs, 2_000)
+        edit = git.commands.length
+        fs.writeFileSync(path.join(root, "file.txt"), "changed and larger\n")
+        return false
+      })
 
       const ahead = git.aheadCalls
-      poller.stop()
       await poller.snapshot(true)
       expect(git.aheadCalls).toBe(ahead + 1)
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true })
     }
-  })
+  }, timeout)
 
   it("keeps hot worktrees on every tick and rotates clean dormant worktrees", async () => {
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "gsp-shard-"))
     const dirs = ["a", "b", "c"].map((id) => path.join(root, id))
     try {
-      const run = (cwd: string, args: string[]) => {
-        const result = Bun.spawnSync({
-          cmd: ["git", ...args],
-          cwd,
-          stdout: "pipe",
-          stderr: "pipe",
-          env: {
-            ...process.env,
-            GIT_AUTHOR_NAME: "Test",
-            GIT_AUTHOR_EMAIL: "test@example.com",
-            GIT_COMMITTER_NAME: "Test",
-            GIT_COMMITTER_EMAIL: "test@example.com",
-          },
-        })
-        if (result.exitCode !== 0) throw new Error(Buffer.from(result.stderr).toString("utf8"))
-      }
       await fs.promises.mkdir(dirs[0]!)
       run(dirs[0]!, ["init", "-b", "main"])
       await fs.promises.writeFile(path.join(dirs[0]!, "file.txt"), "one\n")
@@ -384,9 +382,12 @@ describe("GitStatsPoller", () => {
         git,
       })
 
-      poller.setEnabled(true)
-      await waitFor(() => git.commands.filter((item) => item.args.includes("--porcelain=v2")).length >= 15, 3_000)
-      poller.stop()
+      await until(
+        poller,
+        git,
+        () => git.commands.filter((item) => item.args.includes("--porcelain=v2")).length >= 15,
+        60_000,
+      )
       const counts = new Map<string, number>()
       for (const item of git.commands) {
         if (!item.args.includes("--porcelain=v2")) continue
@@ -398,7 +399,7 @@ describe("GitStatsPoller", () => {
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true })
     }
-  })
+  }, process.platform === "win32" ? 90_000 : 5_000)
 
   it("keeps mutual exclusion when a stale fetch finishes after a restart", async () => {
     let calls = 0
@@ -762,7 +763,7 @@ describe("GitStatsPoller", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "gsp-symlink-"))
     const real = fs.mkdtempSync(path.join(os.tmpdir(), "gsp-symlink-real-"))
     const alias = path.join(root, "alias")
-    fs.symlinkSync(real, alias)
+    fs.symlinkSync(real, alias, process.platform === "win32" ? "junction" : "dir")
 
     const presence: WorktreePresenceResult[] = []
     const calls: string[] = []

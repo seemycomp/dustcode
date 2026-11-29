@@ -5,31 +5,23 @@ import fs from "node:fs/promises"
 import { WorktreeManager } from "../../src/agent-manager/WorktreeManager"
 import { WorktreeStateManager } from "../../src/agent-manager/WorktreeStateManager"
 import { broken, reconcileWorktrees, summarize, unhealthy } from "../../src/agent-manager/worktree-reconcile"
+import { binary, integration } from "../fixtures/git"
+import { git, repository } from "../fixtures/worktree-repo"
 
 // Real git repositories in temp dirs: the whole point of this module is agreeing with git.
 const tempDirs: string[] = []
+const seed = repository()
+const states: WorktreeStateManager[] = []
 
 afterEach(async () => {
+  await Promise.all(states.splice(0).map((state) => state.flush()))
   await Promise.all(tempDirs.splice(0, tempDirs.length).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
 
-function git(args: string[]) {
-  const res = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" })
-  if (res.exitCode !== 0) {
-    throw new Error(`git failed (${args.join(" ")}): ${Buffer.from(res.stderr).toString("utf8")}`)
-  }
-  return Buffer.from(res.stdout).toString("utf8")
-}
-
 async function repo(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kilo-health-"))
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "kilo-health-")))
   tempDirs.push(dir)
-  git(["git", "init", "-b", "main", dir])
-  git(["git", "-C", dir, "config", "user.email", "test@test.com"])
-  git(["git", "-C", dir, "config", "user.name", "Test"])
-  await fs.writeFile(path.join(dir, "README.md"), "init")
-  git(["git", "-C", dir, "add", "."])
-  git(["git", "-C", dir, "commit", "-m", "initial"])
+  await seed(dir)
   return dir
 }
 
@@ -37,7 +29,7 @@ async function repo(): Promise<string> {
 async function worktree(root: string, name: string): Promise<string> {
   const target = path.join(root, ".dustcode", "worktrees", name)
   await fs.mkdir(path.dirname(target), { recursive: true })
-  git(["git", "-C", root, "worktree", "add", "-b", name, target])
+  git(["-C", root, "worktree", "add", "-b", name, target])
   return target
 }
 
@@ -52,8 +44,9 @@ type Harness = {
 async function harness(): Promise<Harness> {
   const root = await repo()
   const logs: string[] = []
-  const manager = new WorktreeManager(root, (msg) => logs.push(msg))
+  const manager = new WorktreeManager(root, (msg) => logs.push(msg), undefined, binary)
   const state = new WorktreeStateManager(root, (msg) => logs.push(msg))
+  states.push(state)
   const run = () =>
     reconcileWorktrees({
       root,
@@ -76,6 +69,7 @@ async function harness(): Promise<Harness> {
 }
 
 describe("reconcileWorktrees", () => {
+  const it = integration
   it("reports a live worktree as ok and leaves it alone", async () => {
     const h = await harness()
     const dir = await worktree(h.root, "alive")
@@ -104,7 +98,7 @@ describe("reconcileWorktrees", () => {
     expect(report.dropped).toEqual([])
     expect(h.state.getWorktree(row.id)).toBeTruthy()
     // Pruning is what makes the branch reusable for a later restore.
-    expect(git(["git", "-C", h.root, "worktree", "list", "--porcelain"])).not.toContain("restorable")
+    expect(git(["-C", h.root, "worktree", "list", "--porcelain"])).not.toContain("restorable")
   })
 
   it("drops a row only when directory, branch, and sessions are all gone", async () => {
@@ -112,8 +106,8 @@ describe("reconcileWorktrees", () => {
     const dir = await worktree(h.root, "expendable")
     const row = h.state.addWorktree({ branch: "expendable", path: dir, parentBranch: "main" })
     await fs.rm(dir, { recursive: true, force: true })
-    git(["git", "-C", h.root, "worktree", "prune"])
-    git(["git", "-C", h.root, "branch", "-D", "expendable"])
+    git(["-C", h.root, "worktree", "prune"])
+    git(["-C", h.root, "branch", "-D", "expendable"])
 
     const report = await h.run()
 
@@ -128,8 +122,8 @@ describe("reconcileWorktrees", () => {
     const row = h.state.addWorktree({ branch: "has-history", path: dir, parentBranch: "main" })
     h.state.addSession("ses_1", row.id)
     await fs.rm(dir, { recursive: true, force: true })
-    git(["git", "-C", h.root, "worktree", "prune"])
-    git(["git", "-C", h.root, "branch", "-D", "has-history"])
+    git(["-C", h.root, "worktree", "prune"])
+    git(["-C", h.root, "branch", "-D", "has-history"])
 
     const report = await h.run()
 
@@ -147,8 +141,8 @@ describe("reconcileWorktrees", () => {
     const dir = await worktree(h.root, "late-session")
     const row = h.state.addWorktree({ branch: "late-session", path: dir, parentBranch: "main" })
     await fs.rm(dir, { recursive: true, force: true })
-    git(["git", "-C", h.root, "worktree", "prune"])
-    git(["git", "-C", h.root, "branch", "-D", "late-session"])
+    git(["-C", h.root, "worktree", "prune"])
+    git(["-C", h.root, "branch", "-D", "late-session"])
 
     const report = await reconcileWorktrees({
       root: h.root,
@@ -317,8 +311,8 @@ describe("reconcileWorktrees", () => {
 
   it("resolves rows stored as relative paths", async () => {
     const h = await harness()
-    await worktree(h.root, "relative")
-    h.state.addWorktree({ branch: "relative", path: ".kilo/worktrees/relative", parentBranch: "main" })
+    const dir = await worktree(h.root, "relative")
+    h.state.addWorktree({ branch: "relative", path: path.relative(h.root, dir), parentBranch: "main" })
 
     const report = await h.run()
 
@@ -349,7 +343,7 @@ describe("broken", () => {
     expect(broken("unavailable")).toBe(false)
   })
 
-  it("keeps unavailable rows out of the skip set", async () => {
+  integration("keeps unavailable rows out of the skip set", async () => {
     const h = await harness()
     const row = h.state.addWorktree({ branch: "x", path: path.join(h.root, "x"), parentBranch: "main" })
 

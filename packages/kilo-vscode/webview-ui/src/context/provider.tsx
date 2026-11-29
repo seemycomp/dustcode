@@ -4,7 +4,8 @@
  * Selection is now per-session — see session.tsx.
  */
 
-import { batch, createContext, useContext, createSignal, createMemo, onCleanup } from "solid-js"
+import { batch, createContext, createEffect, useContext, createSignal, createMemo, onCleanup, onMount } from "solid-js"
+import type { useDialog } from "@kilocode/kilo-ui/context/dialog"
 import type { ParentComponent, Accessor } from "solid-js"
 import { useVSCode } from "./vscode"
 import type { Provider, ProviderModel, ModelSelection, ExtensionMessage, ProviderAuthState } from "../types/messages"
@@ -15,11 +16,13 @@ import { KILO_AUTO } from "../../../src/shared/provider-model"
 export type EnrichedModel = ProviderModel & { providerID: string; providerName: string }
 
 interface ProviderContextValue {
+  scope: Accessor<string>
   providers: Accessor<Record<string, Provider>>
   connected: Accessor<string[]>
   defaults: Accessor<Record<string, string>>
   organizationId: Accessor<string | null | undefined>
   ready: Accessor<boolean>
+  status: Accessor<"loading" | "loaded" | "unavailable">
   defaultSelection: Accessor<ModelSelection>
   models: Accessor<EnrichedModel[]>
   findModel: (selection: ModelSelection | null) => EnrichedModel | undefined
@@ -36,12 +39,14 @@ export const ProviderContext = createContext<ProviderContextValue>()
 
 export const ProviderProvider: ParentComponent = (props) => {
   const vscode = useVSCode()
+  const [scope, setScope] = createSignal("")
 
   const [providers, setProviders] = createSignal<Record<string, Provider>>({})
   const [connected, setConnected] = createSignal<string[]>([])
   const [defaults, setDefaults] = createSignal<Record<string, string>>({})
   const [organizationId, setOrganizationId] = createSignal<string | null>()
   const [ready, setReady] = createSignal(false)
+  const [status, setStatus] = createSignal<"loading" | "loaded" | "unavailable">("loading")
   const [defaultSelection, setDefaultSelection] = createSignal<ModelSelection>(KILO_AUTO)
   const [authMethods, setAuthMethods] = createSignal<Record<string, ProviderAuthMethod[]>>({})
   const [authStates, setAuthStates] = createSignal<Record<string, ProviderAuthState>>({})
@@ -61,8 +66,40 @@ export const ProviderProvider: ParentComponent = (props) => {
   // Register handler immediately (not in onMount) so we never miss
   // a providersLoaded message that arrives before the DOM mount.
   const unsubscribe = vscode.onMessage((message: ExtensionMessage) => {
+    if (message.type === "providersReset") {
+      batch(() => {
+        setScope(message.scope)
+        setStatus("loading")
+        setReady(false)
+        setProviders({})
+        setConnected([])
+        setDefaults({})
+        setOrganizationId(undefined)
+        setDefaultSelection(KILO_AUTO)
+        setAuthMethods({})
+        setAuthStates({})
+        setKiloUnavailable(false)
+        setFailures([])
+      })
+      return
+    }
+    if (
+      (message.type === "providersLoaded" || message.type === "providersLoadFailed") &&
+      scope() &&
+      message.scope !== scope()
+    )
+      return
+    if (
+      message.type === "providersLoadFailed" ||
+      (message.type === "connectionState" && (message.state === "error" || message.state === "disconnected"))
+    ) {
+      if (message.type === "providersLoadFailed") setScope(message.scope)
+      setStatus("unavailable")
+      return
+    }
     if (message.type === "providersLoading") {
       batch(() => {
+        setStatus("loading")
         setReady(false)
         setOrganizationId(undefined)
         setProviders((prev) => {
@@ -83,6 +120,8 @@ export const ProviderProvider: ParentComponent = (props) => {
     if (message.type !== "providersLoaded") return
 
     batch(() => {
+      setScope(message.scope)
+      setStatus("loaded")
       setProviders(message.providers)
       setConnected(message.connected)
       setDefaults(message.defaults)
@@ -102,19 +141,18 @@ export const ProviderProvider: ParentComponent = (props) => {
   // extensionDataReady will fire once initialization completes and we retry once.
   vscode.postMessage({ type: "requestProviders" })
 
-  const fallback = setTimeout(() => {
-    if (Object.keys(providers()).length === 0) {
+  const retry = () => {
+    if (status() !== "loaded" || (!ready() && Object.keys(providers()).length === 0)) {
       vscode.postMessage({ type: "requestProviders" })
     }
-  }, 3000)
+  }
+  const fallback = setTimeout(retry, 3000)
 
   const unsubReady = vscode.onMessage((message: ExtensionMessage) => {
     if (message.type !== "extensionDataReady") return
     unsubReady()
     clearTimeout(fallback)
-    if (Object.keys(providers()).length === 0) {
-      vscode.postMessage({ type: "requestProviders" })
-    }
+    retry()
   })
 
   onCleanup(() => {
@@ -123,11 +161,13 @@ export const ProviderProvider: ParentComponent = (props) => {
   })
 
   const value: ProviderContextValue = {
+    scope,
     providers,
     connected,
     defaults,
     organizationId,
     ready,
+    status,
     defaultSelection,
     models,
     findModel,
@@ -139,6 +179,23 @@ export const ProviderProvider: ParentComponent = (props) => {
   }
 
   return <ProviderContext.Provider value={value}>{props.children}</ProviderContext.Provider>
+}
+
+/** Close only this dialog, including an editor revealed after its stale test dialog closes. */
+export function bindProviderDialog(scope: Accessor<string>, dialog: ReturnType<typeof useDialog>) {
+  const origin = scope()
+  onMount(() => {
+    const id = dialog.active?.id
+    createEffect(() => {
+      if (id && dialog.active?.id === id && scope() !== origin) {
+        // Popping a test dialog reveals its editor before the stack releases its close lock.
+        queueMicrotask(() => {
+          if (dialog.active?.id === id) dialog.close()
+        })
+      }
+    })
+  })
+  return origin
 }
 
 export function useProvider(): ProviderContextValue {

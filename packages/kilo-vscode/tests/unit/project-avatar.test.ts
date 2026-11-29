@@ -29,14 +29,21 @@ describe("project avatar", () => {
   })
 
   it("serves a cached avatar from disk as a data URL", () => {
-    const cache = fs.mkdtempSync(path.join(os.tmpdir(), "avatar-cache-"))
-    process.env.XDG_CACHE_HOME = cache
-    fs.mkdirSync(path.join(cache, "kilo", "project-avatars"), { recursive: true })
-    fs.writeFileSync(path.join(cache, "kilo", "project-avatars", "cached-org.png"), "png")
-    expect(avatar(repo("git@github.com:Cached-Org/x.git"))).toBe(
-      `data:image/png;base64,${Buffer.from("png").toString("base64")}`,
-    )
-    expect(avatar(repo("git@gitlab.com:team/private.git"))).toBeUndefined()
+    using data = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "avatar-cache-"))
+    const cache = path.join(data.path, "dustcode", "cache", "project-avatars")
+    fs.mkdirSync(cache, { recursive: true })
+    fs.writeFileSync(path.join(cache, "cached-org.png"), "png")
+    const previous = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = data.path
+    try {
+      expect(avatar(repo("git@github.com:Cached-Org/x.git"))).toBe(
+        `data:image/png;base64,${Buffer.from("png").toString("base64")}`,
+      )
+      expect(avatar(repo("git@gitlab.com:team/private.git"))).toBeUndefined()
+    } finally {
+      if (previous == null) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = previous
+    }
   })
 
   it("returns undefined instead of throwing when git config cannot be read", () => {

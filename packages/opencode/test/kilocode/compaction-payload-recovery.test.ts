@@ -189,7 +189,7 @@ describe("KiloCompactionPayloadRecovery", () => {
     expect(KiloCompactionPayloadRecovery.matches(error)).toBe(true)
   })
 
-  test("strips media and marks completed tool outputs compacted", async () => {
+  test("strips media and tool output from request-local copies only", () => {
     const user: MessageV2.WithParts = {
       info: {
         id: userID,
@@ -240,30 +240,24 @@ describe("KiloCompactionPayloadRecovery", () => {
       },
       parts: [tool],
     }
-    const updated: MessageV2.Part[] = []
-
-    await Effect.runPromise(
-      KiloCompactionPayloadRecovery.strip({
-        messages: [user, assistant],
-        update: (part) => Effect.sync(() => updated.push(part)).pipe(Effect.as(part)),
-      }),
-    )
-
-    expect(updated).toHaveLength(2)
-    expect(updated[0]).toMatchObject({
+    const original = [user, assistant]
+    const before = structuredClone(original)
+    const retry = KiloCompactionPayloadRecovery.strip(original)
+    expect(retry.at(0)?.parts.at(0)).toMatchObject({
       type: "text",
       text: "[Attached image/png: screen.png]",
     })
-    expect(updated[1]?.type).toBe("tool")
-    if (updated[1]?.type === "tool" && updated[1].state.status === "completed") {
-      expect(updated[1].state.time.compacted).toBeNumber()
-    }
+    expect(retry.at(1)?.parts.at(0)).toMatchObject({
+      type: "tool",
+      state: { output: "", time: { compacted: expect.any(Number) } },
+    })
+    expect(original).toEqual(before)
   })
 
   test(
     "retries compaction without media and tool outputs after payload-size failure",
     async () => {
-      await using tmp = await tmpdir({ git: true })
+      await using tmp = await tmpdir({ config: { snapshot: false } })
       const stub = llm()
       const captures: string[] = []
       stub.push((input) => {
@@ -354,6 +348,7 @@ describe("KiloCompactionPayloadRecovery", () => {
           try {
             const msgs = await svc.messages({ sessionID: session.id })
             const parent = msgs.at(-1)?.info.id
+            const before = structuredClone(msgs.slice(0, -1))
             expect(parent).toBeTruthy()
             const result = await rt.runPromise(
               SessionCompaction.Service.use((svc) =>
@@ -381,14 +376,9 @@ describe("KiloCompactionPayloadRecovery", () => {
             expect(captures[1]).not.toContain("keep output")
             expect(captures[1]).toContain("Attached image/png: old.png")
             expect(captures[1]).toContain("Old tool result content cleared")
-            const tools = (await svc.messages({ sessionID: session.id }))
-              .flatMap((msg) => msg.parts)
-              .filter((part): part is MessageV2.ToolPart => part.type === "tool")
-            expect(tools).toHaveLength(2)
-            expect(tools[0]?.type).toBe("tool")
-            if (tools[0]?.state.status === "completed") expect(tools[0].state.time.compacted).toBeNumber()
-            expect(tools[1]?.type).toBe("tool")
-            if (tools[1]?.state.status === "completed") expect(tools[1].state.time.compacted).toBeUndefined()
+            const history = await svc.messages({ sessionID: session.id })
+            expect(history.slice(0, before.length)).toEqual(before)
+            expect(msgs.slice(0, -1)).toEqual(before)
           } finally {
             await rt.dispose()
           }

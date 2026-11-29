@@ -89,6 +89,7 @@ export function optimistic(
 export interface RevertPromptState {
   text: string
   paths: string[]
+  files: Array<{ path: string; url: string }>
   sessions: Array<{ id: string; title: string; updated: number }>
   images: Array<{ dataUrl: string; mime: string; filename?: string }>
   review: ReviewCommentEntry[]
@@ -117,6 +118,9 @@ export function revertPromptState(parts: readonly Part[]): RevertPromptState {
       })
       .join(""),
     paths: files.map((p) => p.source?.path).filter((p): p is string => !!p && !p.startsWith("session:")),
+    files: files.flatMap((p) =>
+      p.source?.type === "file" && p.url.startsWith("file:") ? [{ path: p.source.path, url: p.url }] : [],
+    ),
     sessions: files
       .filter((p) => p.url.startsWith("session:"))
       .map((p) => ({

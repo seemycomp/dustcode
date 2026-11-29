@@ -8,6 +8,7 @@ import type {
   ExtensionMessage,
 } from "../types/messages"
 import {
+  attachmentDirectory,
   AT_PATTERN,
   syncMentionedPaths as _syncMentionedPaths,
   buildFileAttachments,
@@ -34,6 +35,7 @@ import {
 import { GIT_CHANGES_MENTION } from "./git-changes-context-utils"
 import { TERMINAL_MENTION } from "./terminal-context-utils"
 import { convertToMentionPath } from "../utils/path-mentions"
+import type { MentionDraft, MentionOrigin } from "../utils/draft-store"
 
 const FILE_SEARCH_DEBOUNCE_MS = 150
 /** Past chats offered to the ranking, bounded so chats cannot flood the list. */
@@ -134,7 +136,9 @@ export interface FileMention {
    * this over seedFromText when exact paths are available, since seedFromText
    * cannot correctly rediscover paths containing spaces from raw text alone.
    */
-  seedFromParts: (paths: string[], text: string) => void
+  seedFromParts: (paths: string[], text: string, files?: readonly MentionOrigin[]) => void
+  snapshot: (text: string) => MentionDraft
+  restore: (text: string, draft?: MentionDraft) => void
   /**
    * Seed mentioned past chats (e.g. from a reverted message's session
    * attachments), then prune against `text`.
@@ -165,6 +169,7 @@ export function useFileMention(
   git?: Accessor<boolean>,
   worktrees?: Accessor<WorktreeReference[]>,
   modelKeys?: Accessor<Set<string>>,
+  directory?: Accessor<string>,
 ): FileMention {
   const [mentionedPaths, setMentionedPaths] = createSignal<Set<string>>(new Set())
   const [mentionedSessions, setMentionedSessions] = createSignal<Map<string, SessionSearchItem>>(new Map())
@@ -178,11 +183,26 @@ export function useFileMention(
   const [worktreePicker, setWorktreePicker] = createSignal(false)
   const worktreeCandidates = () => worktrees?.().filter((worktree) => !worktree.disabled) ?? []
   let workspaceDir = ""
+  // Keep undo history for the loaded draft, not a cache of every visited session.
+  const knownPaths = new Map<string, MentionOrigin | undefined>()
+  let owner = sessionID?.()
+  const activeDirectory = () => attachmentDirectory(directory ? directory() : workspaceDir)
+  const reset = () => {
+    owner = sessionID?.()
+    knownPaths.clear()
+  }
+  const register = (path: string, dir: string | undefined) => {
+    if (owner !== sessionID?.()) reset()
+    const origin = attachmentDirectory(dir)
+    knownPaths.set(path, origin ? { path, directory: origin } : undefined)
+  }
+  const registerResult = (result: MentionResult, token: string) => {
+    if (result.type === "file" || result.type === "folder" || result.type === "opened-file")
+      register(token, workspaceDir || activeDirectory())
+  }
   const cache = new Map<string, FileSearchCache>()
   const dirs = new Map<string, string>()
-  // Accumulates every path ever mentioned so syncMentionedPaths can
-  // rediscover them after a native undo restores the text.
-  const knownPaths = new Set<string>()
+  const live = (text: string) => (text ? _syncMentionedPaths(new Set(knownPaths.keys()), text) : new Set<string>())
   // Same accumulation for past-chat mentions, keyed by their exact visible
   // token. Duplicate titles receive a numeric suffix so they cannot overwrite.
   const knownSessions = new Map<string, SessionSearchItem>()
@@ -193,7 +213,7 @@ export function useFileMention(
   const references = () => {
     for (const worktree of worktrees?.() ?? []) {
       knownWorktrees.set(worktree.path, worktree)
-      knownPaths.add(worktree.path)
+      knownPaths.set(worktree.path, undefined)
     }
     return [...knownWorktrees.values()]
   }
@@ -240,6 +260,7 @@ export function useFileMention(
     atEnd: number
     setText: (text: string) => void
     onSelect?: () => void
+    directory?: string
   } | null = null
   // The `@query` range that the open model picker will replace on selection.
   let modelPickerState: { textarea: HTMLTextAreaElement; atStart: number; atEnd: number } | null = null
@@ -265,18 +286,21 @@ export function useFileMention(
   const showMention = () => mentionQuery() !== null
   const scope = () => sessionID?.() ?? ""
   let activeScope = scope()
+  let active = attachmentDirectory(directory?.())
 
   const syncScope = () => {
     const value = scope()
-    if (value === activeScope) return value
+    const dir = attachmentDirectory(directory?.())
+    if (value === activeScope && dir === active) return value
     activeScope = value
+    active = dir
     dead = undefined
     inserted.clear()
     if (fileSearchTimer) clearTimeout(fileSearchTimer)
     fileSearchRevision++
     fileSearchRequest = undefined
     prewarmRequest = undefined
-    workspaceDir = dirs.get(value) ?? ""
+    workspaceDir = directory ? (dir ?? "") : (dirs.get(value) ?? "")
     sessionScope = undefined
     sessionsInFlight = false
     pending = undefined
@@ -286,6 +310,7 @@ export function useFileMention(
     setWorktreePicker(false)
     setModelPicker(false)
     modelPickerState = null
+    pickerState = null
     setMentionResults([])
     setMentionIndex(0)
     return value
@@ -580,7 +605,7 @@ export function useFileMention(
     }
     references()
     reclassifyModels()
-    setMentionedPaths(() => _syncMentionedPaths(knownPaths, text))
+    setMentionedPaths(() => live(text))
     setMentionedSessions(() => _syncMentionedSessions(knownSessions, text))
     setMentionedModels(() => _syncMentionedPaths(knownModels, text))
   }
@@ -593,7 +618,7 @@ export function useFileMention(
     if (!knownPaths.size) return
     const keys = modelKeys?.()
     if (!keys?.size) return
-    for (const key of knownPaths) {
+    for (const key of knownPaths.keys()) {
       if (!keys.has(key)) continue
       knownPaths.delete(key)
       knownModels.add(key)
@@ -666,7 +691,15 @@ export function useFileMention(
       const atPos = match.index! + prefix
       filePickerCounter++
       const requestId = `file-picker-${filePickerCounter}`
-      pickerState = { requestId, textarea, atStart: atPos, atEnd: cursor, setText: _setText, onSelect }
+      pickerState = {
+        requestId,
+        textarea,
+        atStart: atPos,
+        atEnd: cursor,
+        setText: _setText,
+        onSelect,
+        directory: activeDirectory(),
+      }
       closeMention()
       vscode.postMessage({ type: "requestFilePicker", requestId })
       return
@@ -704,7 +737,7 @@ export function useFileMention(
 
     // Add to knownPaths BEFORE execCommand so syncMentionedPaths (triggered
     // by the input event) can discover the new path.
-    if (result.type === "file" || result.type === "folder" || result.type === "opened-file") knownPaths.add(token)
+    registerResult(result, token)
     if (result.type === "session") knownSessions.set(token, result.session)
 
     // Replace the @query with the selected @path via execCommand so the
@@ -822,7 +855,7 @@ export function useFileMention(
       // Register before execCommand so the input sync finds the path and it is
       // not turned into a plain file attachment.
       knownWorktrees.set(drop.worktree.path, drop.worktree)
-      knownPaths.add(drop.worktree.path)
+      knownPaths.set(drop.worktree.path, undefined)
       return insertToken(drop.worktree.path, textarea, setText, onSelect)
     }
     if (drop.kind === "session") {
@@ -836,7 +869,7 @@ export function useFileMention(
     const resolved = convertToMentionPath(drop.path, cwd)
     if (cwd) workspaceDir = cwd
     // Register before execCommand so the input sync finds the path.
-    knownPaths.add(resolved)
+    register(resolved, cwd)
     return insertToken(resolved, textarea, setText, onSelect)
   }
 
@@ -943,7 +976,7 @@ export function useFileMention(
 
   const addPaths = (paths: string[], cwd: string) => {
     if (cwd) workspaceDir = cwd
-    for (const p of paths) knownPaths.add(p)
+    for (const p of paths) register(p, cwd)
     setMentionedPaths((prev) => {
       const next = new Set(prev)
       for (const p of paths) next.add(p)
@@ -961,11 +994,15 @@ export function useFileMention(
     const worktrees = references()
     reclassifyModels()
     const keys = modelKeys?.()
-    const paths = new Set(
-      [..._syncMentionedPaths(knownPaths, text)].filter((path) => !knownWorktrees.has(path) && !keys?.has(path)),
-    )
+    const dir = activeDirectory()
+    const paths = new Set([...live(text)].filter((path) => !knownWorktrees.has(path) && !keys?.has(path)))
     return [
-      ...buildFileAttachments(text, paths, workspaceDir),
+      ...buildFileAttachments(text, paths, dir ?? "").filter((part) => {
+        const path = part.source?.path
+        const origin = path && knownPaths.get(path)
+        if (!origin || owner !== sessionID?.()) return false
+        return "directory" in origin ? origin.directory === dir : origin.url === part.url
+      }),
       ...buildSessionAttachments(text, mentionedSessions()),
       ...buildWorktreeAttachments(text, worktrees),
     ]
@@ -1097,7 +1134,7 @@ export function useFileMention(
       // A known model reference is inline text, not a path, so it must not be
       // seeded into knownPaths where it would become a file attachment.
       if (modelKeys?.().has(token)) knownModels.add(token)
-      else knownPaths.add(token)
+      else if (!knownPaths.has(token)) knownPaths.set(token, undefined)
     }
     syncMentionedPaths(text)
   }
@@ -1134,7 +1171,7 @@ export function useFileMention(
     } finally {
       suppress = false
     }
-    knownPaths.add(norm)
+    register(norm, state.directory)
     setMentionedPaths((prev) => new Set([...prev, norm]))
     syncMentionedPaths(textarea.value)
     state.setText(textarea.value)
@@ -1149,8 +1186,10 @@ export function useFileMention(
   // path contains a space (e.g. it would discover only "dir/my" from
   // "@dir/my report.txt", which then passes syncMentionedPaths' boundary
   // check too, since a real space genuinely follows "my" in the full name).
-  const seedFromParts = (paths: string[], text: string) => {
-    for (const p of paths) knownPaths.add(p)
+  const seedFromParts: FileMention["seedFromParts"] = (paths, text, files) => {
+    if (owner !== sessionID?.()) reset()
+    for (const path of paths) knownPaths.set(path, undefined)
+    for (const file of files ?? []) knownPaths.set(file.path, file)
     syncMentionedPaths(text)
   }
 
@@ -1163,6 +1202,22 @@ export function useFileMention(
   }
 
   return {
+    snapshot(text) {
+      const paths = [...live(text)]
+      return {
+        paths,
+        files: paths.flatMap((path) => knownPaths.get(path) ?? []),
+        sessions: [..._syncMentionedSessions(knownSessions, text)].map(([title, item]) => ({ ...item, title })),
+      }
+    },
+    restore(text, draft) {
+      reset()
+      if (draft) {
+        seedFromParts(draft.paths, text, draft.files)
+        seedSessions(draft.sessions, text)
+      }
+      seedFromText(text)
+    },
     mentionedPaths,
     mentionedSessions,
     mentionedModels,
