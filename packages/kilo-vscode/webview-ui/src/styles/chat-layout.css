@@ -336,6 +336,21 @@ body.vscode-high-contrast-light .chat-view {
   overflow-wrap: anywhere;
 }
 
+.working-search-wait {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  justify-content: inherit;
+  gap: 8px;
+  min-width: 0;
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+}
+
+.working-search-wait [data-component="button"] {
+  flex-shrink: 0;
+}
+
 .message-list-working {
   width: calc(100% - 8px);
   max-width: var(--chat-readable-width);

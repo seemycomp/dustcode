@@ -807,6 +807,8 @@ export const dict = {
   "session.prompts.latest": "Latest prompt",
   "session.prompts.overflow": "{{count}} earlier prompts",
   "session.status.writingResponse": "Writing response...",
+  "session.status.preparingCodeSearch": "Preparing code search",
+  "session.status.waitingForSearchResults": "Still waiting for search results.",
   "session.status.retry": "Retrying…",
   "session.status.working": "Working...",
   "session.status.offline": "Network disconnected — reconnecting...",

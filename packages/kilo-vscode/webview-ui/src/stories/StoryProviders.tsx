@@ -203,6 +203,7 @@ export function mockSessionValue(overrides?: {
     statusInfo: () => ({ type: status }),
     closeReason: () => overrides?.closeReason,
     statusText: () => (status === "idle" ? undefined : "Thinking…"),
+    searchSince: () => undefined,
     busyTiming: () => (status === "busy" ? { active: 2000, since: Date.now() } : undefined),
     loading: () => false,
     loadingOlderMessages: () => false,

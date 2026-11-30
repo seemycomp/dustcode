@@ -1052,7 +1052,10 @@ export const MessageList: Component<MessageListProps> = (props) => {
             </Show>
             <Show when={working()}>
               <div class="message-list-working" data-slot="message-list-working">
-                <WorkingIndicator onScrollToBottom={() => autoScroll.resume()} />
+                <WorkingIndicator
+                  onScrollToBottom={() => autoScroll.resume()}
+                  onStop={props.readonly ? undefined : session.abort}
+                />
               </div>
             </Show>
             <Show when={revert()}>

@@ -850,6 +850,8 @@ export const dict = {
   "session.prompts.latest": "最新のプロンプト",
   "session.prompts.overflow": "{{count}} 件前のプロンプト",
   "session.status.writingResponse": "応答を作成中…",
+  "session.status.preparingCodeSearch": "コード検索を準備中",
+  "session.status.waitingForSearchResults": "検索結果を待っています。",
   "session.status.retry": "再試行中…",
   "session.status.working": "作業中…",
   "session.status.offline": "ネットワークが切断されました — 再接続中…",

@@ -813,6 +813,8 @@ export const dict = {
   "session.prompts.latest": "Siste ledetekst",
   "session.prompts.overflow": "{{count}} tidligere ledetekster",
   "session.status.writingResponse": "Skriver svar…",
+  "session.status.preparingCodeSearch": "Forbereder søk i koden",
+  "session.status.waitingForSearchResults": "Venter fortsatt på søkeresultater.",
   "session.status.retry": "Prøver på nytt…",
   "session.status.working": "Arbeider…",
   "session.status.offline": "Nettverk frakoblet — kobler til på nytt...",

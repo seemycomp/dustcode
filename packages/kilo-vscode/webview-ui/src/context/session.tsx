@@ -59,7 +59,9 @@ import { agentProject, isStaleAgentSession } from "./session-project"
 import { createSessionPaging, mergeSessionsLoaded } from "./session-paging"
 import { removeSessionPermissions, upsertPermission } from "./permission-queue"
 import {
+  activePart,
   computeStatus,
+  searchSince,
   calcContextUsage,
   buildFamilyCosts,
   buildFamilyParentsFromTools,
@@ -2886,37 +2888,39 @@ export const SessionProvider: ParentComponent = (props) => {
     if (!id || costs.size === 0) return []
     return buildCostBreakdown(id, costs, familyLabels(), language.t("context.stats.thisSession"))
   })
-  // Status text derived from current turn's assistant message parts
-  const statusText = createMemo<string | undefined>(() => {
+  // Activity derived from current turn's assistant message parts.
+  const activity = createMemo<{ text: string; searchSince?: number } | undefined>(() => {
     if (status() === "idle") return undefined
     const thinking = language.t("ui.sessionTurn.status.thinking")
     const fallback = language.t("ui.sessionTurn.status.consideringNextSteps")
     const id = currentSessionID()
     const msgs = messages()
     const activeID = activeUserMessageID(msgs, statusInfo(), (msg) => getParts(msg.id), submitting())
-    if (compacting(msgs, (messageID) => getParts(messageID))) return language.t("ui.sessionTurn.status.compacting")
+    if (compacting(msgs, getParts)) return { text: language.t("ui.sessionTurn.status.compacting") }
     const activeIdx = activeID
       ? msgs.findIndex((msg) => msg.id === activeID)
       : msgs.findLastIndex((m) => m.role === "user")
-    if (activeIdx < 0) return thinking
+    if (activeIdx < 0) return { text: thinking }
 
     for (let i = msgs.length - 1; i > activeIdx; i--) {
-      if (msgs[i].role !== "assistant") continue
-      const parts = getParts(msgs[i].id)
-      if (parts.length === 0) return thinking
-      const raw = computeStatus(parts[parts.length - 1], language.t) ?? fallback
+      const msg = msgs.at(i)
+      if (msg?.role !== "assistant") continue
+      const parts = getParts(msg.id)
+      if (parts.length === 0) return { text: thinking }
+      const part = activePart(parts)
+      const text = computeStatus(part, language.t) ?? fallback
       // When delegating to a subagent and that subagent is blocked on a prompt,
       // replace the generic "Delegating work" label with a more informative one
       // so the user understands why nothing appears to be happening.
-      if (raw === language.t("ui.sessionTurn.status.delegating")) {
+      if (part?.type === "tool" && part.tool === "task") {
         const scoped = scopedPermissions(id)
-        if (scoped.length > 0) return language.t("ui.sessionTurn.status.delegatingWaitingPermission")
+        if (scoped.length > 0) return { text: language.t("ui.sessionTurn.status.delegatingWaitingPermission") }
         const scopedQ = scopedQuestions(id)
-        if (scopedQ.length > 0) return language.t("ui.sessionTurn.status.delegatingWaitingQuestion")
+        if (scopedQ.length > 0) return { text: language.t("ui.sessionTurn.status.delegatingWaitingQuestion") }
       }
-      return raw
+      return { text, searchSince: searchSince(part) }
     }
-    return thinking
+    return { text: thinking }
   })
   const modelUsage = createMemo<SessionModelUsage | undefined>(() => {
     const id = currentSessionID()
@@ -2947,7 +2951,8 @@ export const SessionProvider: ParentComponent = (props) => {
     status,
     statusInfo,
     closeReason,
-    statusText,
+    statusText: () => activity()?.text,
+    searchSince: () => activity()?.searchSince,
     busyTiming,
     submitting,
     canResume: () => !!resumable(),

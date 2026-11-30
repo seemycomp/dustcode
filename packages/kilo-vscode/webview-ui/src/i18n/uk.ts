@@ -843,6 +843,8 @@ export const dict = {
   "session.prompts.latest": "Останній запит",
   "session.prompts.overflow": "{{count}} попередніх запитів",
   "session.status.writingResponse": "Пишу відповідь...",
+  "session.status.preparingCodeSearch": "Підготовка до пошуку в коді",
+  "session.status.waitingForSearchResults": "Досі очікуємо на результати пошуку.",
   "session.status.retry": "Повторна спроба…",
   "session.status.working": "Працює...",
   "session.status.offline": "Мережу відключено — перепідключення...",

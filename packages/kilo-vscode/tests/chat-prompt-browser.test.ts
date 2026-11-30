@@ -721,6 +721,53 @@ it("shows scheduled waits using the transcript working indicator", async () => {
   }
 }, 120000)
 
+it("times a search separately and offers Stop only while waiting for search results", async () => {
+  const { browser, server } = await createFixture()
+  try {
+    for (const width of [320, 1000]) {
+      const page = await browser.newPage({ viewport: { width, height: 850 } })
+      await page.clock.install()
+      await page.goto(`${server.url}?working`)
+      const status = page.locator('[data-slot="message-list-working"]')
+      const wait = status.getByRole("status")
+      const stop = status.getByRole("button", { name: "Stop", exact: true })
+      const change = (label: string, search = false) =>
+        page.evaluate(
+          ({ label, search }) =>
+            window.dispatchEvent(
+              new CustomEvent("fixtureStatus", { detail: { label, since: search ? Date.now() : undefined } }),
+            ),
+          { label, search },
+        )
+
+      await page.clock.fastForward(20_000)
+      await change("Searching the codebase", true)
+      await check(status.locator(".working-elapsed")).toHaveAttribute("data-empty", "")
+      await check(wait).toHaveCount(0)
+      await page.clock.fastForward(11_000)
+      await check(wait).toHaveText("Still waiting for search results.")
+      await check(stop).toBeVisible()
+      const box = (await stop.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+      await stop.click()
+      expect(JSON.parse((await page.locator("body").getAttribute("data-control"))!)).toEqual({
+        type: "abort",
+        sessionID: "prompt-browser",
+        scope: "session",
+      })
+
+      await change("Considering next steps...")
+      await check(wait).toHaveCount(0)
+      await check(stop).toHaveCount(0)
+      await page.close()
+    }
+  } finally {
+    await browser.close()
+    await server.stop(true)
+  }
+}, 120000)
+
 it("retries the active wait without resending a prompt and keeps Cancel available", async () => {
   const { browser, server } = await createFixture()
   try {

@@ -843,6 +843,8 @@ export const dict = {
   "session.prompts.latest": "En son istem",
   "session.prompts.overflow": "{{count}} önceki istem",
   "session.status.writingResponse": "Yanıt yazılıyor...",
+  "session.status.preparingCodeSearch": "Kod araması hazırlanıyor",
+  "session.status.waitingForSearchResults": "Arama sonuçları hâlâ bekleniyor.",
   "session.status.retry": "Yeniden deneniyor…",
   "session.status.working": "Çalışıyor...",
   "session.status.offline": "Ağ bağlantısı kesildi — yeniden bağlanılıyor...",

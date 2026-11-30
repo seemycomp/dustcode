@@ -780,6 +780,8 @@ export const dict = {
   "session.prompts.latest": "最新提示",
   "session.prompts.overflow": "{{count}} 個較早的提示",
   "session.status.writingResponse": "正在撰寫回覆…",
+  "session.status.preparingCodeSearch": "正在準備搜尋程式碼",
+  "session.status.waitingForSearchResults": "仍在等待搜尋結果。",
   "session.status.retry": "正在重試…",
   "session.status.working": "處理中…",
   "session.status.offline": "網路已斷線 — 正在重新連線...",

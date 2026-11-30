@@ -847,6 +847,8 @@ export const dict = {
   "session.prompts.latest": "최신 프롬프트",
   "session.prompts.overflow": "{{count}}개 이전 프롬프트",
   "session.status.writingResponse": "응답 작성 중...",
+  "session.status.preparingCodeSearch": "코드 검색 준비 중",
+  "session.status.waitingForSearchResults": "아직 검색 결과를 기다리는 중입니다.",
   "session.status.retry": "재시도 중…",
   "session.status.working": "작업 중...",
   "session.status.offline": "네트워크 연결 끊김 — 다시 연결 중...",

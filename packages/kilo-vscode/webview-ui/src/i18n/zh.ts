@@ -820,6 +820,8 @@ export const dict = {
   "session.prompts.latest": "最新提示",
   "session.prompts.overflow": "{{count}} 个更早的提示",
   "session.status.writingResponse": "正在撰写回复…",
+  "session.status.preparingCodeSearch": "正在准备搜索代码",
+  "session.status.waitingForSearchResults": "仍在等待搜索结果。",
   "session.status.retry": "正在重试…",
   "session.status.working": "处理中…",
   "session.status.offline": "网络已断开 — 正在重连...",

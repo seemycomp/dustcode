@@ -19,14 +19,17 @@ import { scheduledSince } from "../../context/session-wakeup"
 
 interface WorkingIndicatorProps {
   onScrollToBottom?: () => void
+  onStop?: () => void
 }
+
+const SLOW_SEARCH_SECONDS = 10
 
 export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
   const session = useSession()
   const language = useLanguage()
   const vscode = useVSCode()
 
-  const [elapsed, setElapsed] = createSignal(0)
+  const [now, setNow] = createSignal(Date.now())
   const [retryCountdown, setRetryCountdown] = createSignal(0)
   const [pending, setPending] = createSignal<string>()
   const [error, setError] = createSignal<string>()
@@ -36,7 +39,10 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
     return scheduledSince(session.currentSessionID())
   }
 
+  const search = createMemo(() => (session.status() === "busy" ? session.searchSince() : undefined))
   const clock = createMemo(() => {
+    const start = search()
+    if (start !== undefined) return { active: 0, since: start }
     const since = scheduled()
     if (since !== undefined) return { active: 0, since }
     const timing = session.busyTiming()
@@ -45,22 +51,21 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
 
   createEffect(() => {
     const timing = clock()
-    if (!timing) {
-      setElapsed(0)
-      return
-    }
-
-    setElapsed(Math.floor(activeTiming(timing, Date.now()) / 1000))
+    if (!timing) return
+    setNow(Date.now())
 
     // A paused turn (parked on a permission/question) has no running stretch to
     // tick — the counter holds its value until the family is cleared.
     if (timing.since === undefined) return
 
-    const id = setInterval(() => {
-      setElapsed(Math.floor(activeTiming(timing, Date.now()) / 1000))
-    }, 1000)
+    const id = setInterval(() => setNow(Date.now()), 1000)
 
     onCleanup(() => clearInterval(id))
+  })
+
+  const elapsed = createMemo(() => {
+    const timing = clock()
+    return timing ? Math.floor(activeTiming(timing, now()) / 1000) : 0
   })
 
   const wait = createMemo(() => {
@@ -163,6 +168,16 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
         </Show>
         <span class="sr-only">{language.t("session.messages.scrollToBottom")}</span>
       </Button>
+      <Show when={search() !== undefined && elapsed() >= SLOW_SEARCH_SECONDS}>
+        <div class="working-search-wait">
+          <span role="status">{language.t("session.status.waitingForSearchResults")}</span>
+          <Show when={props.onStop}>
+            <Button variant="secondary" size="small" onClick={() => props.onStop?.()}>
+              {language.t("prompt.action.stop")}
+            </Button>
+          </Show>
+        </div>
+      </Show>
       <Show when={isRetrying()}>
         <Button variant="secondary" size="small" onClick={retry} disabled={!!pending()} class="working-retry">
           {language.t("common.retry")}

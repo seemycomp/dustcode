@@ -234,7 +234,7 @@ export const SessionDock: Component<SessionDockProps> = (props) => {
               <SwarmBoardButton state={board} rule active={working()} />
             </div>
           </Show>
-          <WorkingIndicator onScrollToBottom={props.onScrollToBottom} />
+          <WorkingIndicator onScrollToBottom={props.onScrollToBottom} onStop={session.abort} />
           <div class="session-working-trail">{goal.status()}</div>
         </div>
       </div>

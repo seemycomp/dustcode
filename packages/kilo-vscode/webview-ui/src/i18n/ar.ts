@@ -837,6 +837,8 @@ export const dict = {
   "session.prompts.latest": "أحدث مطالبة",
   "session.prompts.overflow": "{{count}} مطالبات سابقة",
   "session.status.writingResponse": "...جارٍ كتابة الرد",
+  "session.status.preparingCodeSearch": "جارٍ التحضير للبحث في الشيفرة",
+  "session.status.waitingForSearchResults": "ما زلنا بانتظار نتائج البحث.",
   "session.status.retry": "جارٍ إعادة المحاولة…",
   "session.status.working": "...جارٍ العمل",
   "session.status.offline": "انقطع الاتصال بالشبكة — جارٍ إعادة الاتصال...",

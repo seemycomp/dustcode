@@ -1,5 +1,6 @@
 import { describe, it, expect } from "bun:test"
 import {
+  activePart,
   computeStatus,
   calcTotalCost,
   calcContextUsage,
@@ -57,11 +58,22 @@ describe("computeStatus", () => {
     expect(computeStatus(part, t)).toBe("ui.sessionTurn.status.gatheringContext")
   })
 
-  it("maps list/grep/glob tools to searchingCodebase status", () => {
-    for (const tool of ["list", "grep", "glob"] as const) {
+  it("distinguishes preparing from running a code search", () => {
+    for (const tool of ["list", "grep", "glob", "semantic_search"]) {
       const part: Part = { type: "tool", id: "p1", tool, state: { status: "running", input: {} } }
       expect(computeStatus(part, t)).toBe("ui.sessionTurn.status.searchingCodebase")
+      expect(computeStatus({ ...part, state: { status: "pending", input: {} } }, t)).toBe(
+        "session.status.preparingCodeSearch",
+      )
     }
+  })
+
+  it("does not describe a completed or failed search as still running", () => {
+    const part = { type: "tool", id: "p1", tool: "grep" } as const
+    expect(
+      computeStatus({ ...part, state: { status: "completed", input: {}, title: "foo", output: "" } }, t),
+    ).toBeUndefined()
+    expect(computeStatus({ ...part, state: { status: "error", input: {}, error: "Search failed" } }, t)).toBeUndefined()
   })
 
   it("maps webfetch tool to searchingWeb status", () => {
@@ -99,6 +111,26 @@ describe("computeStatus", () => {
   it("maps synthetic snapshot progress to snapshot status", () => {
     const part: Part = { type: "text", id: "p1", text: "⠋ Initializing snapshot…", synthetic: true }
     expect(computeStatus(part, t)).toBe("Initializing snapshot...")
+  })
+})
+
+describe("activePart", () => {
+  const running: ToolPart = { id: "a", type: "tool", tool: "grep", state: { status: "running", input: {} } }
+  const pending: ToolPart = { id: "b", type: "tool", tool: "glob", state: { status: "pending", input: {} } }
+  const completed: ToolPart = {
+    ...pending,
+    state: { status: "completed", input: {}, title: "foo", output: "Found a match" },
+  }
+
+  it("keeps reporting a running call when a later parallel call is pending or has finished", () => {
+    expect(activePart([running, pending])).toBe(running)
+    expect(activePart([running, completed])).toBe(running)
+    expect(activePart([pending, { ...completed, id: "c" }])).toBe(pending)
+  })
+
+  it("does not reuse earlier reasoning when the current call has finished", () => {
+    const reasoning: Part = { type: "reasoning", id: "r", text: "Where is foo used?" }
+    expect(activePart([reasoning, completed])).toBeUndefined()
   })
 })
 

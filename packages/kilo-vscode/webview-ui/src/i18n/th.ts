@@ -844,6 +844,8 @@ export const dict = {
   "session.prompts.latest": "พรอมต์ล่าสุด",
   "session.prompts.overflow": "พรอมต์ก่อนหน้า {{count}} รายการ",
   "session.status.writingResponse": "กำลังเขียนคำตอบ...",
+  "session.status.preparingCodeSearch": "กำลังเตรียมค้นหาโค้ด",
+  "session.status.waitingForSearchResults": "ยังรอผลการค้นหาอยู่",
   "session.status.retry": "กำลังลองใหม่…",
   "session.status.working": "กำลังทำงาน...",
   "session.status.offline": "เครือข่ายถูกตัดการเชื่อมต่อ — กำลังเชื่อมต่อใหม่...",

@@ -853,6 +853,8 @@ export const dict = {
   "session.prompts.latest": "Najnoviji upit",
   "session.prompts.overflow": "{{count}} ranijih upita",
   "session.status.writingResponse": "Pisanje odgovora…",
+  "session.status.preparingCodeSearch": "Priprema pretrage koda",
+  "session.status.waitingForSearchResults": "Još se čekaju rezultati pretrage.",
   "session.status.retry": "Ponovni pokušaj…",
   "session.status.working": "Radim…",
   "session.status.offline": "Mreža prekinuta — ponovno povezivanje...",

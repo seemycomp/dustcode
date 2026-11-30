@@ -103,7 +103,7 @@ describe("session dock layout", () => {
     const goal = read("webview-ui/src/components/chat/goal/useGoalDock.tsx")
     const indicator = read("webview-ui/src/components/shared/WorkingIndicator.tsx")
     expect(indicator).not.toMatch(/DropdownMenu|Tooltip/)
-    expect(dock).toContain("<WorkingIndicator onScrollToBottom={props.onScrollToBottom} />")
+    expect(dock).toContain("<WorkingIndicator onScrollToBottom={props.onScrollToBottom}")
     expect(goal).toContain('class="session-goal-action"')
     expect(goal).toContain('variant="ghost"')
     expect(goal).toContain("disabled={props.readonly || !actions()}")
@@ -150,7 +150,7 @@ describe("session dock layout", () => {
 
   it("renders live work status after transcript rows without restoring the dock", () => {
     const list = read("webview-ui/src/components/chat/MessageList.tsx")
-    expect(list).toContain("<WorkingIndicator onScrollToBottom={() => autoScroll.resume()} />")
+    expect(list).toMatch(/<WorkingIndicator\s+onScrollToBottom=\{\(\) => autoScroll\.resume\(\)\}/)
     expect(list.indexOf('data-slot="message-list-working"')).toBeGreaterThan(list.indexOf("<For each={tail()}"))
     expect(list).toContain("!!props.blocked")
     expect(read("webview-ui/src/components/chat/ChatView.tsx")).not.toContain("<SessionDock")

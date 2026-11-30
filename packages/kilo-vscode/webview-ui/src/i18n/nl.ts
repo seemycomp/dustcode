@@ -842,6 +842,8 @@ export const dict = {
   "session.prompts.latest": "Meest recente prompt",
   "session.prompts.overflow": "{{count}} eerdere prompts",
   "session.status.writingResponse": "Antwoord schrijven...",
+  "session.status.preparingCodeSearch": "Zoeken in de code voorbereiden",
+  "session.status.waitingForSearchResults": "Wacht nog op zoekresultaten.",
   "session.status.retry": "Opnieuw proberen...",
   "session.status.working": "Bezig...",
   "session.status.offline": "Netwerkverbinding verbroken — opnieuw verbinden...",

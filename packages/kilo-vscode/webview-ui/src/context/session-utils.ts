@@ -285,8 +285,31 @@ export function removeSessionToolPartsForMessage(current: readonly ToolPart[], m
   return current.filter((part) => part.messageID !== messageID)
 }
 
+export function activePart(parts: readonly Part[]): Part | undefined {
+  const last = parts.at(-1)
+  if (last?.type !== "tool") return last
+
+  // Parallel calls are ordered by their creation, not by when they finish.
+  let pending: ToolPart | undefined
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts.at(i)
+    if (part?.type !== "tool") break
+    if (part.state.status === "running") return part
+    if (part.state.status === "pending") pending ??= part
+  }
+  return pending
+}
+
+function isCodeSearch(tool: string) {
+  return tool === "list" || tool === "grep" || tool === "glob" || tool === "semantic_search"
+}
+
+export function searchSince(part: Part | undefined) {
+  if (part?.type === "tool" && part.state.status === "running" && isCodeSearch(part.tool)) return part.state.time?.start
+}
+
 /**
- * Derive a human-readable status string from the last streaming part.
+ * Derive a human-readable status string from the active streaming part.
  * Returns undefined for part types that don't map to a status.
  */
 export function computeStatus(
@@ -295,6 +318,12 @@ export function computeStatus(
 ): string | undefined {
   if (!part) return undefined
   if (part.type === "tool") {
+    if (part.state.status === "completed" || part.state.status === "error") return undefined
+    if (isCodeSearch(part.tool)) {
+      return part.state.status === "pending"
+        ? t("session.status.preparingCodeSearch")
+        : t("ui.sessionTurn.status.searchingCodebase")
+    }
     switch (part.tool) {
       case "task":
         return t("ui.sessionTurn.status.delegating")
@@ -303,10 +332,6 @@ export function computeStatus(
         return t("ui.sessionTurn.status.planning")
       case "read":
         return t("ui.sessionTurn.status.gatheringContext")
-      case "list":
-      case "grep":
-      case "glob":
-        return t("ui.sessionTurn.status.searchingCodebase")
       case "webfetch":
         return t("ui.sessionTurn.status.searchingWeb")
       case "edit":

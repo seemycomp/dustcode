@@ -294,6 +294,7 @@ function App() {
     submitting: false,
     blocked: false,
     next: Date.now() + 30000,
+    since: undefined as number | undefined,
   })
   const working = location.search.includes("working")
   const timing = { active: 2000, since: Date.now() }
@@ -355,6 +356,8 @@ function App() {
     status: () => (working ? work().type : location.search.includes("composer") ? "idle" : "busy"),
     submitting: () => working && work().submitting,
     statusText: () => (working ? work().label : "Thinking"),
+    searchSince: () => work().since,
+    abort: () => getVSCodeAPI().postMessage({ type: "abort", sessionID: sid, scope: "session" }),
     busyTiming: () => timing,
     compact: () => document.body.setAttribute("data-compacted", "true"),
     sessions: () => [

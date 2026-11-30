@@ -854,6 +854,8 @@ export const dict = {
   "session.prompts.latest": "Prompt mais recente",
   "session.prompts.overflow": "{{count}} prompts anteriores",
   "session.status.writingResponse": "Escrevendo resposta…",
+  "session.status.preparingCodeSearch": "Preparando a busca no código",
+  "session.status.waitingForSearchResults": "Ainda aguardando os resultados da busca.",
   "session.status.retry": "Tentando novamente…",
   "session.status.working": "Trabalhando…",
   "session.status.offline": "Rede desconectada — reconectando...",

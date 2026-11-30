@@ -825,6 +825,8 @@ export const dict = {
   "session.prompts.latest": "آخرین پرامپت",
   "session.prompts.overflow": "{{count}} پرامپت قبلی",
   "session.status.writingResponse": "در حال نوشتن پاسخ...",
+  "session.status.preparingCodeSearch": "در حال آماده‌سازی جست‌وجوی کد",
+  "session.status.waitingForSearchResults": "هنوز در انتظار نتایج جست‌وجو هستیم.",
   "session.status.retry": "در حال تلاش مجدد…",
   "session.status.working": "در حال پردازش...",
   "session.status.offline": "اتصال شبکه قطع شد — در حال اتصال مجدد...",

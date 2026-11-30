@@ -371,6 +371,52 @@ try {
   const value = ref.value
   assert(value)
   {
+    const sid = "search-activity"
+    await emit({ type: "sessionCreated", session: info(sid) })
+    value.setCurrentSessionID(sid)
+    await emit({ type: "sessionStatus", sessionID: sid, status: "busy" })
+    await emit({
+      type: "messageCreated",
+      message: { id: "search-user", sessionID: sid, role: "user", createdAt: info(sid).createdAt },
+    })
+    await emit({
+      type: "messageCreated",
+      message: {
+        id: "search-assistant",
+        parentID: "search-user",
+        sessionID: sid,
+        role: "assistant",
+        createdAt: info(sid).createdAt,
+      },
+    })
+    const search = (id: string, state: object) =>
+      emit({
+        type: "partUpdated",
+        sessionID: sid,
+        messageID: "search-assistant",
+        part: { id, type: "tool", tool: "grep", state: { input: {}, ...state } },
+      })
+    await search("search-1", { status: "pending" })
+    assert.equal(value.statusText(), "session.status.preparingCodeSearch")
+    const start = Date.now()
+    await search("search-1", { status: "running", time: { start } })
+    assert.equal(value.statusText(), "ui.sessionTurn.status.searchingCodebase")
+    assert.equal(value.searchSince(), start)
+    await emit({
+      type: "messageCreated",
+      message: { id: "search-follow-up", sessionID: sid, role: "user", createdAt: info(sid).createdAt },
+    })
+    assert.equal(value.statusText(), "ui.sessionTurn.status.searchingCodebase", "a queued prompt is not the active turn")
+    await search("search-2", { status: "completed", title: "foo", output: "Found a match" })
+    assert.equal(value.statusText(), "ui.sessionTurn.status.searchingCodebase")
+    assert.equal(value.searchSince(), start)
+    await search("search-1", { status: "error", error: "Search failed" })
+    assert.equal(value.status(), "busy")
+    assert.equal(value.statusText(), "ui.sessionTurn.status.consideringNextSteps")
+    assert.equal(value.searchSince(), undefined)
+    await emit({ type: "sessionStatus", sessionID: sid, status: "idle" })
+  }
+  {
     const original = Date.now
     const time = { now: 10_000 }
     Date.now = () => time.now

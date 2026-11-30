@@ -47,6 +47,7 @@ export interface SessionContextValue {
   statusInfo: Accessor<SessionStatusInfo>
   closeReason: Accessor<SessionCloseReason | undefined>
   statusText: Accessor<string | undefined>
+  searchSince: Accessor<number | undefined>
   busyTiming: Accessor<Timing | undefined>
   submitting: Accessor<boolean>
   canResume: Accessor<boolean>
