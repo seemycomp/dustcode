@@ -34,10 +34,15 @@ export function encodeImageSide(mime: string, data: Buffer | undefined, bytes = 
 }
 
 export function readImageFile(file: string): Promise<Buffer | undefined> {
+  return readBytes(file, MAX_IMAGE_BYTES)
+}
+
+// The extra byte distinguishes an exact fit from a file that grew after stat.
+export function readBytes(file: string, limit: number): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = []
     let bytes = 0
-    const stream = createReadStream(file, { end: MAX_IMAGE_BYTES, highWaterMark: 64 * 1024 })
+    const stream = createReadStream(file, { end: limit, highWaterMark: 64 * 1024 })
     stream.on("data", (chunk) => {
       const data = typeof chunk === "string" ? Buffer.from(chunk) : chunk
       chunks.push(data)

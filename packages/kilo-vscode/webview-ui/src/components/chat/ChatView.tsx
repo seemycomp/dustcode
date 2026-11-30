@@ -254,10 +254,11 @@ export const ChatView: Component<ChatViewProps> = (props) => {
     approvedAlways: string[],
     deniedAlways: string[],
     feedback?: string,
+    sessionPattern?: string,
   ) => {
     const perm = permissionRequest()
     if (!perm || perm.id !== permissionID || session.respondingPermissions().has(permissionID)) return
-    session.respondToPermission(permissionID, response, approvedAlways, deniedAlways, feedback)
+    session.respondToPermission(permissionID, response, approvedAlways, deniedAlways, feedback, sessionPattern)
   }
 
   // Sibling-aware avatar colors for every subagent spawned by this session.
@@ -317,6 +318,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                 {(perm) => (
                   <PermissionDock
                     request={perm}
+                    queue={familyPermissions()}
                     responding={session.respondingPermissions().has(perm.id)}
                     onDecide={decide}
                   />

@@ -312,6 +312,28 @@ for (const navigation of [false, true]) {
   })
 }
 
+test("popup buttons keep their keyboard events while the combobox owns tree navigation", async ({ page }) => {
+  await load(page, "shared--model-selector-accessible")
+  const trigger = page.getByRole("button", { name: "Review model: Alpha" })
+  await trigger.click()
+  const combobox = page.getByRole("combobox")
+  await combobox.press("ArrowDown")
+  const bravo = await page.getByRole("treeitem", { name: "Bravo" }).getAttribute("id")
+  await expect(combobox).toHaveAttribute("aria-activedescendant", bravo!)
+  await combobox.dispatchEvent("keydown", { key: "Enter", isComposing: true })
+  await combobox.press("Tab")
+  const collapse = page.getByRole("button", { name: "Collapse", exact: true })
+  await expect(collapse).toBeFocused()
+  await page.keyboard.press("ArrowDown")
+  await expect(combobox).toHaveAttribute("aria-activedescendant", bravo!)
+  await page.keyboard.press("Enter")
+  const expand = page.getByRole("button", { name: "Expand", exact: true })
+  await expect(expand).toHaveAttribute("aria-expanded", "false")
+  await expect(page.getByTestId("model-selector-value")).toHaveText("alpha")
+  await expand.press("Escape")
+  await expect(trigger).toBeFocused()
+})
+
 test("Enter selects the active option and Escape restores selector focus", async ({ page }) => {
   await load(page, "shared--model-selector-accessible")
 

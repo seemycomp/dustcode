@@ -2,16 +2,17 @@
 // off `git diff` variants and need the same name-status + numstat stitching.
 
 import * as fs from "fs/promises"
-import type { GitOps } from "../../agent-manager/GitOps"
+import type { ExecResult, GitOps } from "../../agent-manager/GitOps"
 import { classifyGenerated, generatedLike, gitGeneratedFiles } from "../shared/git-attributes"
-import { imageMime, readImageFile } from "../shared/image"
+import { imageMime, MAX_IMAGE_BYTES, readBytes, readImageFile } from "../shared/image"
 import { resolveInside } from "../shared/path"
 import type { DiffFile } from "../types"
 
 // Re-exported from the definition module so the diff sources can size entries
 // without routing through local-diff. The definition stays in the batch module
 // so this file has no back-edge from agent-manager.
-export { fileSize, MAX_DETAIL_BYTES } from "../../agent-manager/local-diff-batch"
+import { fileSize, MAX_DETAIL_BYTES } from "../../agent-manager/local-diff-batch"
+export { fileSize, MAX_DETAIL_BYTES }
 
 export type Status = "added" | "deleted" | "modified"
 
@@ -144,18 +145,37 @@ export function summarize(entry: FileEntry): DiffFile {
 // Used to tell Git "read the file from the staging area" instead of from a commit.
 export const INDEX_REF = ""
 
+export function textDetail(entry: FileEntry, before?: string, after?: string, result?: ExecResult): DiffFile {
+  if (before === undefined || after === undefined || result?.limited) return summarize(entry)
+  let additions = entry.additions
+  if (!entry.tracked) {
+    additions = after.length > 0 && !after.endsWith("\n") ? 1 : 0
+    for (let i = after.indexOf("\n"); i !== -1; i = after.indexOf("\n", i + 1)) additions++
+  }
+  return {
+    ...summarize(entry),
+    additions,
+    before,
+    after,
+    patch: result?.code === 0 ? result.stdout : undefined,
+    summarized: before === "" && after === "" && entry.status === "modified",
+    stamp: entry.stamp ?? `${entry.status}:${additions}:${entry.deletions}`,
+  }
+}
+
 /**
  * `git show <ref>:<file>` to dump file contents at a specific revision.
  * Returns `""` on failure (binary, missing, etc.) — the caller decides whether
  * to surface that as `summarized` or just empty.
  */
-export async function showBlob(git: GitOps, dir: string, ref: string, file: string): Promise<string> {
-  const result = await git.execGit(["show", `${ref}:${file}`], dir)
+export async function showBlob(git: GitOps, dir: string, ref: string, file: string): Promise<string | undefined> {
+  const result = await git.execGit(["show", `${ref}:${file}`], dir, { limit: MAX_DETAIL_BYTES })
+  if (result.limited) return undefined
   return result.code === 0 ? result.stdout : ""
 }
 
 export async function showBlobBytes(git: GitOps, dir: string, ref: string, file: string): Promise<Buffer | undefined> {
-  const result = await git.execGitBuffer(["show", `${ref}:${file}`], dir)
+  const result = await git.execGitBuffer(["show", `${ref}:${file}`], dir, { limit: MAX_IMAGE_BYTES })
   return result.code === 0 ? result.stdout : undefined
 }
 
@@ -170,14 +190,15 @@ export async function showBlobBytes(git: GitOps, dir: string, ref: string, file:
  * pointing at e.g. `~/.aws/credentials` would otherwise be surfaced in the
  * diff viewer despite `resolveInside` (which is purely lexical).
  */
-export async function readDisk(dir: string, file: string): Promise<string> {
+export async function readDisk(dir: string, file: string): Promise<string | undefined> {
   const full = resolveInside(dir, file)
   if (!full) return ""
   const lstat = await fs.lstat(full).catch(() => undefined)
   if (!lstat) return ""
   if (lstat.isSymbolicLink()) return fs.readlink(full).catch(() => "")
   if (!lstat.isFile()) return ""
-  return fs.readFile(full, "utf-8").catch(() => "")
+  const data = await readBytes(full, MAX_DETAIL_BYTES)
+  return data && data.length > MAX_DETAIL_BYTES ? undefined : (data?.toString("utf8") ?? "")
 }
 
 export async function readDiskBytes(dir: string, file: string): Promise<Buffer | undefined> {

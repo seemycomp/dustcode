@@ -39,6 +39,7 @@ import { Snapshot } from "@/snapshot" // kilocode_change
 import { SessionNetwork } from "./network" // kilocode_change
 import { CodexAuthExpiredError } from "@/kilocode/provider/codex-refresh" // kilocode_change
 import { KiloSessionMessageOrder } from "@/kilocode/session/message-order" // kilocode_change
+import { boundary } from "@/kilocode/session/message-v2" // kilocode_change
 import { KiloPartLifecycle } from "@/kilocode/session/part-lifecycle" // kilocode_change
 import * as TextStream from "@/kilocode/text-stream" // kilocode_change
 import { BoardNotice } from "@/kilocode/board/notice" // kilocode_change
@@ -609,6 +610,12 @@ export const page = Effect.fn("MessageV2.page")(function* (input: {
 })
 
 export function stream(sessionID: SessionID) {
+  // kilocode_change start - only the compacted view supplies a cutoff
+  return read(sessionID)
+}
+
+function read(sessionID: SessionID, until?: (msg: WithParts) => boolean) {
+  // kilocode_change end
   const size = 50
   return Effect.gen(function* () {
     const result = [] as WithParts[]
@@ -622,7 +629,11 @@ export function stream(sessionID: SessionID) {
       if (next.items.length === 0) break
       for (let i = next.items.length - 1; i >= 0; i--) {
         const item = next.items[i]
-        if (item) result.push(item)
+        // kilocode_change start - include the boundary without fetching older pages
+        if (!item) continue
+        result.push(item)
+        if (until?.(item)) return result
+        // kilocode_change end
       }
       if (!next.more || !next.cursor) break
       before = next.cursor
@@ -662,26 +673,17 @@ export const get = Effect.fn("MessageV2.get")(function* (input: { sessionID: Ses
 
 export function filterCompacted(msgs: Iterable<WithParts>) {
   const result = [] as WithParts[]
-  const completed = new Set<string>()
-  let retain: MessageID | undefined
+  const scan = boundary() // kilocode_change
   for (const msg of msgs) {
     result.push(msg)
-    if (retain) {
-      if (msg.info.id === retain) break
-      continue
-    }
-    if (msg.info.role === "user" && completed.has(msg.info.id)) {
-      const part = msg.parts.find((item): item is CompactionPart => item.type === "compaction")
-      if (!part) continue
-      if (!part.tail_start_id) break
-      retain = part.tail_start_id
-      if (msg.info.id === retain) break
-      continue
-    }
-    if (msg.info.role === "user" && completed.has(msg.info.id) && msg.parts.some((part) => part.type === "compaction"))
-      break
-    if (KiloSessionMessageOrder.completedSummary(msg.info)) completed.add(msg.info.parentID) // kilocode_change
+    if (scan.reached(msg)) break // kilocode_change
   }
+  // kilocode_change start - both readers project the same inclusive window
+  return project(result, scan.completed)
+}
+
+function project(result: WithParts[], completed: ReadonlySet<MessageID>) {
+  // kilocode_change end
   result.reverse()
   KiloSessionMessageOrder.annotate(result) // kilocode_change - preserve chronology before retained-tail projection
   const compactionIndex = result.findLastIndex(
@@ -714,7 +716,8 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
 }
 
 export const filterCompactedEffect = Effect.fnUntraced(function* (sessionID: SessionID) {
-  return filterCompacted(yield* stream(sessionID))
+  const scan = boundary() // kilocode_change
+  return project(yield* read(sessionID, scan.reached), scan.completed) // kilocode_change
 })
 
 // filterCompacted reorders messages for model consumption

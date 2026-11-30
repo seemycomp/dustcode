@@ -85,9 +85,10 @@ import { resolveModelSelection } from "./model-selection"
 import { COMPOSER, getAgentModel, getCarriedModel, getSelected } from "./session-model-store"
 import { isModelValid } from "./provider-utils"
 import { createSessionRecovery } from "./session-recovery"
+import { createTranscriptRetention } from "./session-retention"
 import { errorIDs, preserveSessionErrors, withoutResolvedSessionErrors } from "./session-errors"
 import { PartStash } from "./part-stash"
-import { isolate, mergeOptimisticPart, mergeOptimisticParts, mergeParts } from "./session-parts"
+import { isolate, mergeOptimisticPart, mergeOptimisticParts, mergeParts, metadata } from "./session-parts"
 import { mergeMessages, sameReconcileShape } from "./session-merge"
 import { createFrameQueue, streamMessage } from "./frame-queue"
 import { handleWakeupMessage, wakeups } from "./session-wakeup"
@@ -233,6 +234,7 @@ export const SessionProvider: ParentComponent = (props) => {
 
   const [loading, setLoading] = createSignal(false)
   const [loaded, setLoaded] = createSignal<Set<string>>(new Set())
+  const markLoaded = (id: string) => setLoaded((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
   const paging = createSessionPaging(
     (msg) => vscode.postMessage(msg),
     () => server.isConnected(),
@@ -526,7 +528,11 @@ export const SessionProvider: ParentComponent = (props) => {
     set: (key, value) => setStore("variantSelections", key, value),
     clear: (update) => setStore(produce((store) => update(store))),
     scopes: () => [currentSessionID(), draftSessionID(), ...Object.keys(submissionMap)],
-    initialized: (id) => /^(?:sidebar-)?pending:/.test(id) || isSubmitting(id) || store.messages[id] !== undefined,
+    initialized: (id) =>
+      /^(?:sidebar-)?pending:/.test(id) ||
+      isSubmitting(id) ||
+      store.messages[id] !== undefined ||
+      cache.initialized(id),
     selected,
     agent: agentForScope,
     variant: (id) => variants.current(id),
@@ -1116,12 +1122,7 @@ export const SessionProvider: ParentComponent = (props) => {
           pendingOptimistic.set(session.id, merged)
           pendingOptimistic.delete(draftID)
         }
-        setLoaded((prev) => {
-          if (prev.has(session.id)) return prev
-          const next = new Set(prev)
-          next.add(session.id)
-          return next
-        })
+        markLoaded(session.id)
         patchPage(session.id, { lastMutation: "append" })
         setPages(
           produce((state) => {
@@ -1250,12 +1251,15 @@ export const SessionProvider: ParentComponent = (props) => {
       }
     }
 
+    // Neither a tail refresh nor an older page can restore an evicted initial page.
+    if (mode !== "replace" && !loaded().has(sessionID)) return
+
     // Reconcile fast-path: if the tail matches local state shape-wise, every
     // message+part-count already agrees with the server. Skip the reactive
     // store churn entirely — virtualizer and rendering stay untouched.
     if (
       mode === "reconcile" &&
-      sameReconcileShape(store.messages[sessionID] ?? [], messages, (id) => store.parts[id])
+      sameReconcileShape(store.messages[sessionID] ?? [], messages, (id) => store.parts[id] ?? stash.peek(id))
     ) {
       const parts = messageParts(messages)
       for (const msg of messages) {
@@ -1267,19 +1271,16 @@ export const SessionProvider: ParentComponent = (props) => {
     }
 
     batch(() => {
-      setLoaded((prev) => {
-        if (prev.has(sessionID)) return prev
-        const next = new Set(prev)
-        next.add(sessionID)
-        return next
-      })
+      markLoaded(sessionID)
+      cache.settle(sessionID)
       if (sessionID === currentSessionID()) setLoading(false)
 
       const current = store.messages[sessionID] ?? []
+      const headers = messages.map(metadata)
       const merged =
         mode === "prepend" || mode === "reconcile"
-          ? mergeMessages(current, messages, mode)
-          : withPending(sessionID, messages)
+          ? mergeMessages(current, headers, mode)
+          : withPending(sessionID, headers)
       const loadedParts: Record<string, Part[]> = {}
       // "replace" mode (session switch): assign directly — reconcile's O(n)
       // diff is unnecessary when the entire list is new, and its reactive
@@ -1289,16 +1290,7 @@ export const SessionProvider: ParentComponent = (props) => {
         const keep = new Set(merged.map((message) => message.id))
         const removed = current.filter((message) => !keep.has(message.id)).map((message) => message.id)
         clearHiddenErrors(removed)
-        setStore(
-          "parts",
-          produce((parts) => {
-            for (const id of removed) {
-              stash.remove(id)
-              optimisticParts.delete(id)
-              delete parts[id]
-            }
-          }),
-        )
+        cache.remove(removed)
         setStore("messages", sessionID, merged)
       } else {
         setStore("messages", sessionID, reconcile(merged, { key: "id" }))
@@ -1389,10 +1381,10 @@ export const SessionProvider: ParentComponent = (props) => {
       const idx = current.findIndex((m) => m.id === message.id)
       if (idx >= 0) {
         const updated = [...current]
-        updated[idx] = { ...current[idx], ...message }
+        updated[idx] = { ...current[idx], ...metadata(message) }
         return updated
       }
-      return [...current, message]
+      return [...current, metadata(message)]
     })
     patchPage(message.sessionID, { lastMutation: exists ? "update" : "append" })
 
@@ -1543,6 +1535,7 @@ export const SessionProvider: ParentComponent = (props) => {
       // callbacks were dropped on abort). Clean up the tracking set; the
       // messages themselves will be reconciled on the next messagesLoaded.
       pendingOptimistic.delete(sessionID)
+      cache.settle(sessionID)
     }
     if (shouldAbort) vscode.postMessage({ type: "abort", sessionID, scope: "session" })
   }
@@ -1673,17 +1666,10 @@ export const SessionProvider: ParentComponent = (props) => {
     if (!message.messageID && sid) aborts.clear(sid)
     if (sid && message.messageID) {
       pendingOptimistic.get(sid)?.delete(message.messageID)
-      optimisticParts.delete(message.messageID)
-      stash.remove(message.messageID)
       batch(() => {
         setStore("messages", sid, (msgs = []) => msgs.filter((m) => m.id !== message.messageID))
         dropMessageTools(sid, message.messageID!)
-        setStore(
-          "parts",
-          produce((parts) => {
-            delete parts[message.messageID!]
-          }),
-        )
+        cache.remove([message.messageID!])
       })
     }
 
@@ -1846,6 +1832,32 @@ export const SessionProvider: ParentComponent = (props) => {
   }
   const inUseFor = (id: string) => inUse(sessionFamily(id), statusMap, [...permissions(), ...questions()])
 
+  const cache = createTranscriptRetention({
+    current: () => (nested ? undefined : currentSessionID()),
+    local: (id) => !removedSessions.has(id) && !id.startsWith("cloud:") && !isDraftScope(id),
+    info: (id) => store.sessions[id],
+    pinned: (id) => {
+      if (id === draftSessionID()) return true
+      const family = sessionFamily(id)
+      return (
+        inUse(family, statusMap, [...permissions(), ...questions(), ...suggestions()]) ||
+        [...family].some(
+          (sid) =>
+            isSubmitting(sid) ||
+            store.sessions[sid]?.goal?.active ||
+            wakeups()[sid] ||
+            pendingOptimistic.get(sid)?.size ||
+            (optimisticParts.size && store.messages[sid]?.some((msg) => optimisticParts.has(msg.id))),
+        )
+      )
+    },
+    write: (update) => setStore(produce(update)),
+    unpage: (id) => setPages(produce((state) => void delete state[id])),
+    unload: (id) => setLoaded((prev) => dropSet(prev, [id])),
+    stash,
+    optimisticParts,
+  })
+
   function handleTodoUpdated(sessionID: string, items: TodoItem[]) {
     setStore("todos", sessionID, items)
   }
@@ -1913,19 +1925,12 @@ export const SessionProvider: ParentComponent = (props) => {
     aborts.clear(sessionID)
     confirmSubmissions(sessionID)
     batch(() => {
-      // Collect message IDs so we can clean up their parts (store + stash)
-      const msgs = store.messages[sessionID] ?? []
-      const msgIds = msgs.map((m) => m.id)
-      for (const id of msgIds) optimisticParts.delete(id)
-      for (const id of msgIds) stash.remove(id)
-      clearHiddenErrors(msgIds)
+      clearHiddenErrors((store.messages[sessionID] ?? []).map((msg) => msg.id))
+      cache.forget(sessionID)
 
       setStore(
         produce((s) => {
           delete s.sessions[sessionID]
-          delete s.messages[sessionID]
-          for (const id of msgIds) delete s.parts[id]
-          delete s.toolParts[sessionID]
           delete s.todos[sessionID]
           for (const [id, state] of Object.entries(s.modelUsage)) {
             if (id === sessionID || state.data?.sessionIDs.includes(sessionID)) delete s.modelUsage[id]
@@ -1935,8 +1940,6 @@ export const SessionProvider: ParentComponent = (props) => {
           for (const key of sessionVariantKeys(s.variantSelections, sessionID)) delete s.variantSelections[key]
         }),
       )
-      // prettier-ignore
-      setPages(produce((map) => { delete map[sessionID] }))
       // Clean up pending questions/errors for the deleted session
       const deleted = questions()
         .filter((q) => q.sessionID === sessionID)
@@ -2015,12 +2018,7 @@ export const SessionProvider: ParentComponent = (props) => {
     const key = `cloud:${cloudSessionId}`
     pendingCloudPrune.set(key, new Set(messages.map((m) => m.id)))
     batch(() => {
-      setLoaded((prev) => {
-        if (prev.has(key)) return prev
-        const next = new Set(prev)
-        next.add(key)
-        return next
-      })
+      markLoaded(key)
       setStore("sessions", key, {
         id: key,
         title,
@@ -2028,7 +2026,7 @@ export const SessionProvider: ParentComponent = (props) => {
         updatedAt: new Date().toISOString(),
       })
       patchPage(key, { hasMore: false, lastMutation: "replace" })
-      setStore("messages", key, messages)
+      setStore("messages", key, messages.map(metadata))
       for (const msg of messages) {
         if (msg.parts && msg.parts.length > 0) {
           setStore("parts", msg.id, msg.parts.map(isolate))
@@ -2457,6 +2455,7 @@ export const SessionProvider: ParentComponent = (props) => {
     approvedAlways: string[],
     deniedAlways: string[],
     feedback?: string,
+    sessionPattern?: string,
   ): boolean {
     // The rendered request must still exist in this provider. Never fall back to
     // the currently selected session for a stale callback.
@@ -2477,6 +2476,7 @@ export const SessionProvider: ParentComponent = (props) => {
       response,
       approvedAlways,
       deniedAlways,
+      ...(sessionPattern !== undefined && { sessionPattern }),
       ...(message ? { feedback: message } : {}),
     })
     return true
@@ -2737,7 +2737,7 @@ export const SessionProvider: ParentComponent = (props) => {
   }
 
   const loadingOlderMessages = () => pageState().loadingOlder
-  const hasOlderMessages = () => pageState().hasMore
+  const hasOlderMessages = (id?: string) => (id ? !!pages[id]?.hasMore : pageState().hasMore)
   const messageMutation = () => pageState().lastMutation
 
   const messages = () => {
@@ -2833,10 +2833,12 @@ export const SessionProvider: ParentComponent = (props) => {
   }
 
   function syncSession(sessionID: string, parentSessionID = currentSessionID(), scope: "task" | "inspector" = "task") {
+    cache.sync(sessionID, scope)
     vscode.postMessage({ type: "syncSession", sessionID, parentSessionID, scope })
   }
 
   function unsyncSession(sessionID: string, scope: "task" | "inspector" = "task") {
+    cache.unsync(sessionID, scope)
     vscode.postMessage({ type: "unsyncSession", sessionID, scope })
   }
 

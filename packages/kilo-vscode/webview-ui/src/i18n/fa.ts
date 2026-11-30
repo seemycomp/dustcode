@@ -396,6 +396,7 @@ export const dict = {
   "ui.permission.feedbackHint": "Enter برای رد، Esc برای لغو",
   "ui.permission.doomLoop.prompt": "حلقه احتمالی برای ابزار {{tool}} شناسایی شد. ادامه می‌دهید؟",
   "ui.permission.doomLoop.rule": "ادامه فراخوانی‌های {{tool}}",
+  "ui.permission.allowSession": "اجازه برای این نشست",
   "ui.permission.rule.addToAllowed": "افزودن به لیست مجاز",
   "ui.permission.rule.removeFromAllowed": "حذف از لیست مجاز",
   "ui.permission.rule.addToDenied": "افزودن به لیست مسدود",

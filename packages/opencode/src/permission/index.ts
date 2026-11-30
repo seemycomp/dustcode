@@ -19,6 +19,7 @@ import { drainCovered } from "@/kilocode/permission/drain"
 import { ReadPermission } from "@/kilocode/permission/read"
 import { AgentManagerPermission } from "@/kilocode/permission/agent-manager" // kilocode_change
 import { ExternalDirectoryPermission } from "@/kilocode/permission/external-directory"
+import { grantable, sessionGrants, type SessionGrant } from "@/kilocode/permission/session-grant"
 // kilocode_change end
 
 export const Event = PermissionV1.Event
@@ -75,6 +76,7 @@ export interface AskOutcome {
 export interface Interface {
   readonly ask: (input: AskInput) => Effect.Effect<AskOutcome, Error> // kilocode_change - was Effect<void>; returns the decision
   readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
+  readonly grant: (input: ReplyInput, grant: typeof SessionGrant.Type) => Effect.Effect<boolean, NotFoundError> // kilocode_change
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
   // kilocode_change start
   readonly saveAlwaysRules: (input: z.infer<typeof SaveAlwaysRulesInput>) => Effect.Effect<void, NotFoundError>
@@ -97,6 +99,7 @@ interface State {
   pending: Map<PermissionV1.ID, PendingEntry>
   approved: Rule[]
   session: Record<string, Ruleset> // kilocode_change
+  grants: Effect.Success<ReturnType<typeof sessionGrants>> // kilocode_change
 }
 
 export function evaluate(permission: string, pattern: string, ...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule {
@@ -165,8 +168,10 @@ const layer = Layer.effect(
     const state = yield* InstanceState.make<State>(
       Effect.fn("Permission.state")(function* (ctx) {
         void ctx
+        const pending = new Map<PermissionV1.ID, PendingEntry>() // kilocode_change
         const state = {
-          pending: new Map<PermissionV1.ID, PendingEntry>(),
+          pending, // kilocode_change
+          grants: yield* sessionGrants(events, pending), // kilocode_change
           approved: [] as Rule[], // kilocode_change - upstream dropped DB-seeded approvals; Kilo persists via config.updateGlobal
           session: {} as Record<string, Ruleset>, // kilocode_change
         }
@@ -196,6 +201,7 @@ const layer = Layer.effect(
 
       // kilocode_change start - protect config access while honoring explicit global skill trust
       const isProtected = ConfigProtection.isRequest(request)
+      const grants = s.grants.matching(request, isProtected)
       const skill = ConfigProtection.globalSkillPattern(request)
       const trusted = skill
         ? (() => {
@@ -215,7 +221,12 @@ const layer = Layer.effect(
 
       const forceAsk = request.metadata?.["skillShell"] === true || request.metadata?.["sandboxEscalation"] === true // kilocode_change
       for (const pattern of request.patterns) {
-        const rule = resolve(request.permission, pattern, ruleset, approved, local) // kilocode_change — include session-scoped rules
+        const base = resolve(request.permission, pattern, ruleset, approved, local) // kilocode_change
+        // kilocode_change start - only a remaining ask may consult session grants; never shadow a deny.
+        const rule = base.action === "ask" && grants.length > 0
+          ? ReadPermission.harden(request.permission, pattern, resolve(request.permission, pattern, [base], grants))
+          : base
+        // kilocode_change end
         yield* Effect.logInfo("evaluated", { permission: request.permission, pattern, action: rule })
         // kilocode_change start — saved/session approvals cannot override hard Ask/Plan denials
         if (veto(request.permission, pattern, hardRuleset)) {
@@ -258,6 +269,7 @@ const layer = Layer.effect(
         // kilocode_change start - disable persistence for protected config paths outside one exact global skill
         metadata: {
           ...request.metadata,
+          sessionGrant: grantable(request, isProtected),
           ...(skill ? { rules: [skill] } : {}),
           ...(isProtected && skill === undefined
             ? { [ConfigProtection.DISABLE_ALWAYS_KEY]: true, [ConfigProtection.CONFIG_PROTECTED_KEY]: true }
@@ -282,6 +294,27 @@ const layer = Layer.effect(
       return { manual: true } // the user was prompted and replied
       // kilocode_change end
     })
+
+    // kilocode_change start - claim and settle exactly one pending ask, without a config write or queue drain.
+    const grant = Effect.fn("Permission.grant")(
+      function* (input: ReplyInput, selection: typeof SessionGrant.Type) {
+        const s = yield* InstanceState.get(state)
+        const entry = s.pending.get(input.requestID)
+        if (!entry) return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
+        const req = entry.info
+        const local = s.session[req.sessionID] ?? []
+        if (input.reply !== "once" || input.interactive !== true) return false
+        if (req.patterns.some((p) => resolve(req.permission, p, entry.ruleset, s.approved, local).action === "deny")) return false
+        if (!s.grants.add(req, selection)) return false
+        s.pending.delete(req.id)
+        yield* events.publish(Event.Replied, { sessionID: req.sessionID, requestID: req.id, reply: "once" }).pipe(
+          Effect.ensuring(Deferred.succeed(entry.deferred, undefined)),
+        )
+        return true
+      },
+      Effect.uninterruptible,
+    )
+    // kilocode_change end
 
     const reply = Effect.fn("Permission.reply")(function* (input: PermissionV1.ReplyInput) {
       const { approved, pending } = yield* InstanceState.get(state)
@@ -463,7 +496,7 @@ const layer = Layer.effect(
     })
     // kilocode_change end
 
-    return Service.of({ ask, reply, list, saveAlwaysRules, allowEverything, pending }) // kilocode_change
+    return Service.of({ ask, reply, grant, list, saveAlwaysRules, allowEverything, pending }) // kilocode_change
   }),
 )
 

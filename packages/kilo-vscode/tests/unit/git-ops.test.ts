@@ -42,6 +42,19 @@ async function withRepo(run: (cwd: string) => Promise<void>): Promise<void> {
 }
 
 describe("GitOps", () => {
+  it("rejects oversized git output without returning a partial patch", async () => {
+    const git = new GitOps({ log: () => undefined, binary })
+    try {
+      const result = await git.execGit(["--version"], process.cwd(), { limit: 4 })
+      expect(result.code).not.toBe(0)
+      expect(result.stdout).toBe("")
+      expect(result.stderr).toContain("4 bytes")
+      expect((await git.execGit(["--version"], process.cwd(), { limit: 1024 })).code).toBe(0)
+    } finally {
+      git.dispose()
+    }
+  })
+
   it("uses the configured Git executable for raw commands", async () => {
     await withRepo(async (cwd) => {
       let calls = 0

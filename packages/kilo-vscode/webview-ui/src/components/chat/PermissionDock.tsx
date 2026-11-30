@@ -14,6 +14,7 @@ import { Button } from "@kilocode/kilo-ui/button"
 import { DockPrompt } from "@kilocode/kilo-ui/dock-prompt"
 import { Icon } from "@kilocode/kilo-ui/icon"
 import { IconButton } from "@kilocode/kilo-ui/icon-button"
+import { Tag } from "@kilocode/kilo-ui/tag"
 import { Tooltip } from "@kilocode/kilo-ui/tooltip"
 import { useSession } from "../../context/session"
 import { useLanguage } from "../../context/language"
@@ -36,6 +37,7 @@ let rulesExpandedPreference = false
 
 export const PermissionDock: Component<{
   request: PermissionRequest
+  queue?: readonly PermissionRequest[]
   responding: boolean
   onDecide: (
     permissionID: string,
@@ -43,21 +45,34 @@ export const PermissionDock: Component<{
     approvedAlways: string[],
     deniedAlways: string[],
     feedback?: string,
+    sessionPattern?: string,
   ) => void
 }> = (props) => {
   const session = useSession()
   const language = useLanguage()
-  const { config } = useConfig()
+  const config = useConfig()
 
   const fromChild = () => props.request.sessionID !== session.currentSessionID()
+  const queue = createMemo(() => {
+    if (!props.queue || props.queue.length < 2) return ""
+    const counts = new Map<string, number>()
+    for (const item of props.queue) counts.set(item.toolName, (counts.get(item.toolName) ?? 0) + 1)
+    return Array.from(counts, ([name, count]) => `${name} × ${count}`).join(", ")
+  })
   // Skill shell batches are never persisted, so they show no auto-approve rules. The command
   // list is only shown for the bash ask; the sibling external_directory ask (same skillShell
   // metadata) keeps its normal directory rendering.
   const skillShell = () => props.request.args?.skillShell === true
   const skillShellCommands = () =>
     skillShell() && props.request.toolName === "bash" ? (props.request.args?.commands ?? []) : []
+  const sandboxEscalation = () => props.request.toolName === "sandbox_escalation"
   // Bash sends fine-grained rules via metadata.rules; other tools use the always array.
-  const rules = () => props.request.args?.rules ?? props.request.always ?? []
+  const rules = () => {
+    const args = props.request.args
+    if (skillShell() || args?.disableAlways === true || args?.sandboxEscalation === true || sandboxEscalation())
+      return []
+    return args?.rules ?? props.request.always ?? []
+  }
   // Rules like "git *" or "git log *" — strip the trailing wildcard for display.
   // A bare "*" (global wildcard) becomes empty so only the tool name shows.
   const label = (rule: string) => (rule === "*" ? "" : rule.replace(/ \*$/, ""))
@@ -69,7 +84,6 @@ export const PermissionDock: Component<{
   }
   const text = (rule: string) => (command() ? label(rule) : describeRule(props.request.toolName, rule, language.t))
   const external = () => props.request.toolName === "external_directory"
-  const sandboxEscalation = () => props.request.toolName === "sandbox_escalation"
   const cmdDescription = () => {
     const val = props.request.args?.description
     return typeof val === "string" && val.length > 0 ? val : undefined
@@ -89,13 +103,22 @@ export const PermissionDock: Component<{
 
   const diffs = createMemo(() => permissionDiffs(props.request))
 
-  // Pre-populate toggle states from existing config rules so previously
-  // approved/denied patterns show their saved state immediately.
-  const saved = config().permission?.[props.request.toolName]
-  const loadState = savedRuleStates(rules(), saved)
-  // Saved rules are display-only; only explicit toggles can grant new permissions.
+  // The global settings accessor overlays drafts. Don't label unsaved permissions as saved.
+  const saved = createMemo(() =>
+    savedRuleStates(
+      rules(),
+      Object.hasOwn(config.globalDraft(), "permission")
+        ? undefined
+        : config.globalConfig().permission?.[props.request.toolName],
+    ),
+  )
   const [decisions, setDecisions] = createSignal<Record<number, RuleDecision>>({})
   const [expanded, setExpanded] = createSignal(rulesExpandedPreference)
+  const [choosing, setChoosing] = createSignal(false)
+  const offers = createMemo(() =>
+    props.request.args.sessionGrant === true ? rules().filter((rule) => props.request.always.includes(rule)) : [],
+  )
+  const selected = () => Object.values(decisions()).some((decision) => decision !== "pending")
   // Rejecting is a two-step flow: Deny reveals an optional feedback field, then Reject confirms.
   const [rejecting, setRejecting] = createSignal(false)
   const [feedback, setFeedback] = createSignal("")
@@ -105,11 +128,11 @@ export const PermissionDock: Component<{
 
   createEffect(() => {
     void props.request.id
+    setDecisions({})
+    setChoosing(false)
     setRejecting(false)
     setFeedback("")
   })
-
-  const hasRules = () => rules().length > 0 && !skillShell()
 
   const toggleExpanded = () => {
     const next = !expanded()
@@ -131,23 +154,19 @@ export const PermissionDock: Component<{
   }
 
   const toggleRule = (index: number, decision: RuleDecision) => {
-    const current = decisions()[index] ?? loadState[index] ?? "pending"
+    const current = decisions()[index]
     const next = current === decision ? "pending" : decision
     const updated = { ...decisions(), [index]: next }
     setDecisions(updated)
   }
 
-  const decision = (index: number): RuleDecision => decisions()[index] ?? loadState[index] ?? "pending"
+  const decision = (index: number): RuleDecision => decisions()[index] ?? "pending"
 
   const approveTooltip = (index: number) =>
-    decision(index) === "approved"
-      ? language.t("ui.permission.rule.removeFromAllowed")
-      : language.t("ui.permission.rule.addToAllowed")
+    decision(index) === "approved" ? language.t("ui.common.cancel") : language.t("ui.permission.rule.addToAllowed")
 
   const denyTooltip = (index: number) =>
-    decision(index) === "denied"
-      ? language.t("ui.permission.rule.removeFromDenied")
-      : language.t("ui.permission.rule.addToDenied")
+    decision(index) === "denied" ? language.t("ui.common.cancel") : language.t("ui.permission.rule.addToDenied")
 
   const toolDescription = () => {
     const key = `settings.permissions.tool.${props.request.toolName}.description`
@@ -180,6 +199,7 @@ export const PermissionDock: Component<{
 
   const startReject = () => {
     if (props.responding) return
+    setChoosing(false)
     setRejecting(true)
     requestAnimationFrame(() => feedbackRef?.focus())
   }
@@ -218,6 +238,10 @@ export const PermissionDock: Component<{
   const escape = (e: KeyboardEvent) => {
     e.preventDefault()
     e.stopPropagation()
+    if (choosing()) {
+      setChoosing(false)
+      return
+    }
     if (rejecting()) {
       cancelReject()
       return
@@ -248,7 +272,7 @@ export const PermissionDock: Component<{
       return
     }
 
-    if (plain(e) && !rejecting()) {
+    if (plain(e) && !rejecting() && !choosing()) {
       handle(e, "once")
       return
     }
@@ -271,11 +295,20 @@ export const PermissionDock: Component<{
             <span data-slot="permission-icon">
               <Icon name="warning" size="small" />
             </span>
-            <div data-slot="permission-header-title">{title()}</div>
+            <div data-slot="permission-header-title">
+              {title()}
+              <Show when={queue()}>
+                {(summary) => (
+                  <span data-slot="permission-queue" title={summary()}>
+                    {summary()}
+                  </span>
+                )}
+              </Show>
+            </div>
           </div>
         }
         footer={
-          <Show when={hasRules()}>
+          <Show when={rules().length > 0 && !choosing()}>
             <div data-slot="permission-rules-section">
               <button
                 type="button"
@@ -308,7 +341,7 @@ export const PermissionDock: Component<{
                                 aria-pressed={decision(index()) === "approved"}
                                 disabled={props.responding}
                                 onClick={() => toggleRule(index(), "approved")}
-                                aria-label={approveTooltip(index())}
+                                aria-label={language.t("ui.permission.rule.addToAllowed")}
                               />
                             </Tooltip>
                             <Tooltip value={denyTooltip(index())} placement="top">
@@ -322,7 +355,7 @@ export const PermissionDock: Component<{
                                 aria-pressed={decision(index()) === "denied"}
                                 disabled={props.responding}
                                 onClick={() => toggleRule(index(), "denied")}
-                                aria-label={denyTooltip(index())}
+                                aria-label={language.t("ui.permission.rule.addToDenied")}
                               />
                             </Tooltip>
                           </div>
@@ -334,6 +367,18 @@ export const PermissionDock: Component<{
                               <span data-slot="permission-rule-path">{rule}</span>
                             </Show>
                           </code>
+                          <Show when={saved()[index()]}>
+                            {(state) => (
+                              <Tag data-slot="permission-rule-saved">
+                                {language.t("settings.config.scope.global")}:{" "}
+                                {language.t(
+                                  state() === "approved"
+                                    ? "settings.autoApprove.level.allow"
+                                    : "settings.autoApprove.level.deny",
+                                )}
+                              </Tag>
+                            )}
+                          </Show>
                         </div>
                       )}
                     </For>
@@ -446,6 +491,35 @@ export const PermissionDock: Component<{
           </div>
         </Show>
 
+        <Show when={choosing() && offers().length > 0}>
+          <div
+            data-slot="permission-session-patterns"
+            aria-label={language.t("ui.permission.allowSession")}
+            role="group"
+          >
+            <For each={offers()}>
+              {(pattern) => (
+                <Button
+                  variant="ghost"
+                  size="small"
+                  data-slot="permission-session-pattern"
+                  disabled={props.responding}
+                  onClick={() => {
+                    if (props.responding || selected() || !offers().includes(pattern)) return
+                    props.onDecide(props.request.id, "once", [], [], undefined, pattern)
+                    setChoosing(false)
+                    focusPrompt()
+                  }}
+                >
+                  <code>
+                    {displaySkillCommand(props.request.toolName)}: {displaySkillCommand(pattern)}
+                  </code>
+                </Button>
+              )}
+            </For>
+          </div>
+        </Show>
+
         <div data-slot="permission-actions">
           <Show
             when={rejecting()}
@@ -454,6 +528,19 @@ export const PermissionDock: Component<{
                 <Button variant="primary" size="small" onClick={() => submit("once")} disabled={props.responding}>
                   {language.t("ui.permission.allowOnce")}
                 </Button>
+                <Show when={offers().length > 0}>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    data-slot="permission-session"
+                    aria-expanded={choosing()}
+                    disabled={props.responding || selected()}
+                    onClick={() => setChoosing(!choosing())}
+                  >
+                    {language.t("ui.permission.allowSession")}
+                    <Icon name="chevron-down" size="small" />
+                  </Button>
+                </Show>
                 <Button variant="ghost" size="small" onClick={startReject} disabled={props.responding}>
                   {language.t("ui.permission.deny")}
                 </Button>

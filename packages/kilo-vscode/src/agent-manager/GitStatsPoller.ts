@@ -64,7 +64,6 @@ interface GitStatsPollerOptions {
   intervalMs?: number
   /** Shared concurrency gate for child process spawning. */
   semaphore?: Semaphore
-  hiddenIntervalMs?: number
   dormantIntervalMs?: number
   /** True for worktrees the health reconcile says cannot answer; they are skipped, not measured. */
   isUnhealthy?: (worktreeId: string) => boolean
@@ -79,7 +78,6 @@ export class GitStatsPoller {
   private lastLocalStats: LocalStats | undefined
   private lastStats: Record<string, WorktreeStats> = {}
   private readonly intervalMs: number
-  private readonly hiddenIntervalMs: number
   private readonly dormantIntervalMs: number
   private readonly git: GitOps
   private readonly snapshots: GitStatsSource
@@ -94,7 +92,6 @@ export class GitStatsPoller {
 
   constructor(private readonly options: GitStatsPollerOptions) {
     this.intervalMs = options.intervalMs ?? 5000
-    this.hiddenIntervalMs = options.hiddenIntervalMs ?? 60000
     this.dormantIntervalMs = options.dormantIntervalMs ?? 30000
     this.git = options.git
     this.snapshots = options.source ?? new GitStatsSnapshot(options.git)
@@ -103,11 +100,9 @@ export class GitStatsPoller {
   setVisible(visible: boolean): void {
     if (this.visible === visible) return
     this.visible = visible
-    if (this.active && this.timer) {
-      clearTimeout(this.timer)
-      this.timer = undefined
-      this.schedule(this.visible ? this.intervalMs : this.hiddenIntervalMs)
-    }
+    clearTimeout(this.timer)
+    this.timer = undefined
+    if (visible && this.active) void this.poll()
   }
 
   /** Replace the entire skip set with the given IDs. */
@@ -198,20 +193,21 @@ export class GitStatsPoller {
     }
   }
 
-  private currentInterval(): number {
-    return this.visible ? this.intervalMs : this.hiddenIntervalMs
-  }
-
   private schedule(delay: number): void {
-    if (!this.active) return
+    if (!this.active || !this.visible) return
+    clearTimeout(this.timer)
     this.timer = setTimeout(() => {
+      this.timer = undefined
       void this.poll()
     }, delay)
   }
 
   private poll(): Promise<void> {
-    if (!this.active) return Promise.resolve()
-    if (this.busy) return Promise.resolve()
+    if (!this.active || !this.visible) return Promise.resolve()
+    if (this.busy) {
+      this.schedule(this.intervalMs)
+      return Promise.resolve()
+    }
     this.busy = true
     const generation = this.generation
     return this.fetch(generation).finally(() => {
@@ -219,7 +215,7 @@ export class GitStatsPoller {
       // fetch must not touch busy: a restarted poll may own it right now.
       if (generation !== this.generation) return
       this.busy = false
-      this.schedule(this.currentInterval())
+      this.schedule(this.intervalMs)
     })
   }
 

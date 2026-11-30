@@ -5,6 +5,35 @@ import { permissionSettled, respondToPermission } from "../../src/kilocode/permi
 const route = { requestID: "p1", directory: "/worktree" }
 
 describe("respondToPermission", () => {
+  it("sends one routed, interactive session grant without saving durable rules", async () => {
+    const calls: unknown[] = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url)
+        calls.push([url.pathname, url.searchParams.get("directory"), await request.json()])
+        return Response.json(true)
+      },
+    })
+    try {
+      const client = createKiloClient({ baseUrl: server.url.href })
+      const input = {
+        ...route,
+        reply: "once" as const,
+        approvedAlways: [],
+        deniedAlways: [],
+        sessionGrant: { sessionID: "ses_child", pattern: "git status *" },
+      }
+      expect((await respondToPermission(client, { ...input, deniedAlways: ["git *"] })).error).toBeDefined()
+      expect((await respondToPermission(client, input)).error).toBeUndefined()
+      expect(calls).toEqual([
+        ["/permission/p1/reply", "/worktree", { reply: "once", interactive: true, sessionGrant: input.sessionGrant }],
+      ])
+    } finally {
+      await server.stop(true)
+    }
+  })
+
   it("saves rules then replies", async () => {
     const paths: string[] = []
     const server = Bun.serve({

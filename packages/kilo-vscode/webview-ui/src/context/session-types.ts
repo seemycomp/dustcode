@@ -54,7 +54,7 @@ export interface SessionContextValue {
   isSubmitting: (id: string) => boolean
   loading: Accessor<boolean>
   loadingOlderMessages: Accessor<boolean>
-  hasOlderMessages: Accessor<boolean>
+  hasOlderMessages: (id?: string) => boolean
   messageMutation: Accessor<MessageMutation | undefined>
 
   // Messages for current session
@@ -226,6 +226,7 @@ export interface SessionContextValue {
     approvedAlways: string[],
     deniedAlways: string[],
     feedback?: string,
+    sessionPattern?: string,
   ) => boolean
   replyToQuestion: (requestID: string, answers: string[][]) => void
   rejectQuestion: (requestID: string) => void

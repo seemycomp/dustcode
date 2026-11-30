@@ -1003,7 +1003,6 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
             })
             return (
               <div
-                onKeyDown={handleKeyDown}
                 class={`model-selector-body${expanded() ? " model-selector-body--expanded" : ""}`}
                 style={{ height: `${bodyH()}px` }}
                 ref={bodyRef}
@@ -1024,6 +1023,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                     aria-activedescendant={activeOptionID()}
                     placeholder={language.t("dialog.model.search.placeholder")}
                     value={search()}
+                    onKeyDown={handleKeyDown}
                     onInput={(e) => {
                       interact()
                       setPointer(false)

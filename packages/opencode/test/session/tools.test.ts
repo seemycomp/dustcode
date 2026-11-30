@@ -62,6 +62,7 @@ const fakePermission = Permission.Service.of({
   reply: () => Effect.void,
   list: () => Effect.succeed([]),
   // kilocode_change start - Kilo-only Permission.Interface members, unused here
+  grant: () => Effect.succeed(false as const),
   saveAlwaysRules: () => Effect.void,
   allowEverything: () => Effect.void,
   pending: () => Effect.succeed(undefined),

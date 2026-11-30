@@ -143,6 +143,25 @@ describe("recoveryDirs", () => {
 })
 
 describe("handlePermissionResponse", () => {
+  it("routes a session grant to the asking child and its recorded directory, never the visible parent", async () => {
+    const { fake, replies, saves } = ctx({ tracked: ["parent"] })
+    const directory = "/workspace/child"
+    fake.recordPermissionDirectory("p1", directory, "child")
+    await handlePermissionResponse(fake, "p1", "parent", "once", [], [], undefined, "git status *")
+    expect(replies).toEqual([])
+    await handlePermissionResponse(fake, "p1", "child", "once", [], [], undefined, "git status *")
+    expect(replies).toEqual([
+      {
+        requestID: "p1",
+        directory,
+        reply: "once",
+        interactive: true,
+        sessionGrant: { sessionID: "child", pattern: "git status *" },
+      },
+    ])
+    expect(saves).toEqual([])
+  })
+
   it.each([undefined, "other"])("refuses a caller without a matching recorded permission session (%j)", async (sid) => {
     const { fake, permDirs, saves, replies, messages } = ctx({ tracked: ["child"] })
     if (sid) fake.recordPermissionDirectory("p1", "/workspace", sid)

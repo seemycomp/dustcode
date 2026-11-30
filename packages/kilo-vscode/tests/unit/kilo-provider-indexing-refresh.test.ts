@@ -17,6 +17,9 @@ type Internals = {
     project?: Partial<Config>,
     globalUnset?: string[][],
     projectUnset?: string[][],
+    globalBindingId?: string,
+    projectBindingId?: string,
+    requestId?: string,
   ) => Promise<void>
   fetchAndSendConfig: () => Promise<void>
   fetchAndSendConfigUpdated: () => Promise<void>
@@ -173,7 +176,7 @@ describe("KiloProvider indexing refresh", () => {
     // Save against the binding the latest config load issued, like the webview
     // does: each load supersedes older bindings for the same scope+directory.
     const issued = (sent[sent.length - 1]!.bindings as { global: { id: string } }).global.id
-    await internal.handleUpdateConfig({ model: "test/global" }, {}, [], [], issued)
+    await internal.handleUpdateConfig({ model: "test/global" }, {}, [], [], issued, undefined, "save")
 
     // bindings carry fresh per-load revision state, so compare the payload
     // without them; each message still must carry a bindings object.
@@ -192,7 +195,7 @@ describe("KiloProvider indexing refresh", () => {
     expect(sent.map(strip)).toEqual([
       { type: "configLoaded", ...payload },
       { type: "configUpdated", ...payload },
-      { type: "configUpdated", ...payload },
+      { type: "configUpdated", requestId: "save", ...payload },
     ])
   })
 
@@ -344,9 +347,11 @@ describe("KiloProvider indexing refresh", () => {
       [],
       global.id,
       project.id,
+      "save",
     )
 
     expect(messages.find((message) => message.type === "configUpdateFailed")).toMatchObject({
+      requestId: "save",
       completedScopes: ["global"],
       config: snapshot.effective,
       bindings: { global: { target: snapshot.targets.global }, project: { target: snapshot.targets.project } },

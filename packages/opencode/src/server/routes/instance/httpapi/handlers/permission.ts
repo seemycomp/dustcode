@@ -3,6 +3,8 @@ import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Permission } from "@/permission"
 // kilocode_change start
 import { SessionID } from "@/session/schema"
+import type { SessionGrant } from "@/kilocode/permission/session-grant"
+import { HttpApiError } from "effect/unstable/httpapi"
 import { Effect, Schema } from "effect"
 // kilocode_change end
 import { HttpApiBuilder } from "effect/unstable/httpapi"
@@ -22,26 +24,25 @@ export const permissionHandlers = HttpApiBuilder.group(InstanceHttpApi, "permiss
 
     const reply = Effect.fn("PermissionHttpApi.reply")(function* (ctx: {
       params: { requestID: PermissionV1.ID }
-      payload: PermissionV1.ReplyBody
+      payload: PermissionV1.ReplyBody & { sessionGrant?: typeof SessionGrant.Type } // kilocode_change
     }) {
-      yield* svc
-        .reply({
-          // kilocode_change
-          requestID: ctx.params.requestID,
-          reply: ctx.payload.reply,
-          message: ctx.payload.message,
-          interactive: ctx.payload.interactive, // kilocode_change
-        })
-        .pipe(
-          Effect.catchTag("Permission.NotFoundError", (error) =>
-            Effect.fail(
-              new PermissionNotFoundError({
-                requestID: String(error.requestID),
-                message: `Permission request not found: ${error.requestID}`,
-              }),
-            ),
+      // kilocode_change start
+      const input = { ...ctx.payload, requestID: ctx.params.requestID }
+      const action = ctx.payload.sessionGrant
+        ? svc.grant(input, ctx.payload.sessionGrant)
+        : svc.reply(input).pipe(Effect.as(true))
+      const granted = yield* action.pipe(
+        Effect.catchTag("Permission.NotFoundError", (error) =>
+          Effect.fail(
+            new PermissionNotFoundError({
+              requestID: String(error.requestID),
+              message: `Permission request not found: ${error.requestID}`,
+            }),
           ),
-        )
+        ),
+      )
+      if (granted === false) return yield* new HttpApiError.BadRequest({})
+      // kilocode_change end
       return true
     })
 

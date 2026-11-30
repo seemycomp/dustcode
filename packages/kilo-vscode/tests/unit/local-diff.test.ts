@@ -10,6 +10,7 @@ import {
   resolveBase,
   MAX_DETAIL_BYTES,
 } from "../../src/agent-manager/local-diff"
+import { readAfter } from "../../src/agent-manager/local-diff-batch"
 import { GitOps, type ExecBufferResult, type ExecResult } from "../../src/agent-manager/GitOps"
 import { GitStatsSnapshot } from "../../src/agent-manager/git-stats-snapshot"
 import { WorktreeDiffReverter } from "../../src/diff/shared/reverter"
@@ -800,6 +801,17 @@ describe("diffFile", () => {
     })
   })
 
+  it("summarizes tracked and untracked patches that expand past the byte limit", async () => {
+    await withRepo(async (dir, base) => {
+      const content = "a\n".repeat(Math.floor(MAX_DETAIL_BYTES / 2))
+      await Promise.all(["seed.txt", "new.txt"].map((file) => fs.writeFile(path.join(dir, file), content)))
+      for (const file of ["seed.txt", "new.txt"]) {
+        expect(await diffFile(git(), dir, base, file)).toMatchObject({ file, summarized: true, after: "", patch: "" })
+      }
+      expect(await readAfter(dir, "seed.txt", "modified", 8)).toBeUndefined()
+    })
+  }, timeout)
+
   it("falls back to summarized entry when the ancestor blob exceeds the detail cap", async () => {
     await withRepo(async (dir, base) => {
       // Put the large content in the base commit, then delete the file on HEAD.
@@ -1239,8 +1251,16 @@ describe("createLocalDiff concurrent details", () => {
       await local.summary(dir, base)
       ops.calls.splice(0)
       const files = ["seed.txt", "folder/space file.txt", "third file.txt"]
-      const result = await Promise.all(files.map((file) => local.file(dir, base, file)))
+      const gate = Promise.withResolvers<void>()
+      const ready = Promise.withResolvers<void>()
+      ops.block(size, gate.promise, ready.resolve)
+      const work = Promise.all(files.map((file) => local.file(dir, base, file)))
+      await ready.promise
+      const concurrent = count(ops, size)
+      gate.resolve()
+      const result = await work
 
+      expect(concurrent).toBe(1)
       expect(result.map((item) => item?.summarized)).toEqual([false, false, false])
       expect(result[0]?.after).toBe("seed\nfallback\n")
       expect(result[1]?.after).toBe("space base\nfallback\n")

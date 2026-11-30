@@ -10,7 +10,7 @@ const { resolveEventSessionId } = await import("../../src/services/cli-backend/c
 type Internals = {
   webview: { postMessage: (message: unknown) => Promise<unknown> } | null
   trackedSessionIds: Set<string>
-  syncedChildSessions: Set<string>
+  syncedChildSessions: Map<string, AbortController>
   sessionDirectories: Map<string, string>
   sessionStatusMap: Map<string, string>
   owners: Map<string, { dir: string; project: string }>
@@ -172,7 +172,7 @@ describe("KiloProvider follow-up sessions", () => {
     if (scope !== "route") internal.sessionDirectories.set(child, root)
     if (scope.includes("child")) {
       internal.owners.set(child, { dir: root, project: root })
-      internal.syncedChildSessions.add(child)
+      internal.syncedChildSessions.set(child, new AbortController())
     }
     internal.trackedSessionIds.add(child)
     service.emit({ type: "session.status", properties: { sessionID: child, status: { type: "busy" } } } as Event, root)

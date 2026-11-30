@@ -13290,6 +13290,10 @@ export type PermissionReplyData = {
     reply: "once" | "always" | "reject"
     message?: string
     interactive?: boolean
+    sessionGrant?: {
+      sessionID: string
+      pattern: string
+    }
   }
   path: {
     requestID: string

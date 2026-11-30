@@ -5653,6 +5653,20 @@
                   },
                   "interactive": {
                     "type": "boolean"
+                  },
+                  "sessionGrant": {
+                    "type": "object",
+                    "properties": {
+                      "sessionID": {
+                        "type": "string",
+                        "pattern": "^ses"
+                      },
+                      "pattern": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["sessionID", "pattern"],
+                    "additionalProperties": false
                   }
                 },
                 "required": ["reply"],

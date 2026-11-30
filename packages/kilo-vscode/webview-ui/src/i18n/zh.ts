@@ -379,6 +379,7 @@ export const dict = {
   "ui.permission.feedbackHint": "按 Enter 拒绝，按 Esc 取消",
   "ui.permission.doomLoop.prompt": "检测到 {{tool}} 工具可能陷入循环。是否继续运行？",
   "ui.permission.doomLoop.rule": "继续调用 {{tool}}",
+  "ui.permission.allowSession": "在此会话中允许",
   "ui.permission.rule.addToAllowed": "添加到允许列表",
   "ui.permission.rule.removeFromAllowed": "从允许列表移除",
   "ui.permission.rule.addToDenied": "添加到拒绝列表",

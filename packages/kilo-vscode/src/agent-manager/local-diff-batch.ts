@@ -1,6 +1,7 @@
 import * as fs from "fs/promises"
 import { imageMime } from "../diff/shared/image"
 import { resolveInside } from "../diff/shared/path"
+import { readBytes } from "../diff/shared/image"
 import type { GitOps } from "./GitOps"
 import type { WorktreeDiffEntry } from "./types"
 
@@ -60,7 +61,12 @@ export async function fileSize(dir: string, file: string): Promise<number> {
   return stat?.size ?? 0
 }
 
-export async function readAfter(dir: string, file: string, status: Meta["status"]): Promise<string> {
+export async function readAfter(
+  dir: string,
+  file: string,
+  status: Meta["status"],
+  limit = MAX_DETAIL_BYTES,
+): Promise<string | undefined> {
   if (status === "deleted") return ""
   const full = resolveInside(dir, file)
   if (!full) throw new Error(`Could not resolve working file for ${file}`)
@@ -68,9 +74,9 @@ export async function readAfter(dir: string, file: string, status: Meta["status"
   if (!stat) throw new Error(`Could not read working file for ${file}`)
   if (stat.isSymbolicLink()) return fs.readlink(full).catch(() => "")
   if (!stat.isFile()) throw new Error(`Working path is not a file: ${file}`)
-  return fs.readFile(full, "utf-8").catch(() => {
-    throw new Error(`Could not read working file for ${file}`)
-  })
+  const data = await readBytes(full, limit)
+  if (!data) throw new Error(`Could not read working file for ${file}`)
+  return data.length > limit ? undefined : data.toString("utf8")
 }
 
 async function inspect(git: GitOps, dir: string, anc: string, metas: Meta[]) {
@@ -132,7 +138,7 @@ async function patches(git: GitOps, dir: string, anc: string, metas: Meta[]) {
       ...metas.map((meta) => meta.file),
     ],
     dir,
-    { priority: true },
+    { priority: true, limit: MAX_BATCH_BYTES },
   )
   if (output.code !== 0) throw new Error("Could not create file diffs")
   const names = new Map(metas.map((meta) => [`diff --git a/${meta.file} b/${meta.file}`, meta.file]))
@@ -187,13 +193,19 @@ export async function collect(
   const [before, diffs, after] = await Promise.all([
     blobs(git, dir, active, base),
     patches(git, dir, anc, active),
-    Promise.all(active.map(async (meta) => [meta.file, await readAfter(dir, meta.file, meta.status)] as const)),
+    Promise.all(
+      active.map(async (meta) => [meta.file, await readAfter(dir, meta.file, meta.status, working.get(meta.file))] as const),
+    ),
   ])
   const values = new Map(after)
   for (const meta of active) {
     const value = values.get(meta.file)
     const patch = diffs.get(meta.file)
-    if (value === undefined || patch === undefined || (meta.status !== "added" && !before.has(meta.file))) {
+    if (value === undefined || (patch !== undefined && Buffer.byteLength(patch) > MAX_DETAIL_BYTES)) {
+      entries.set(meta.file, summarize(meta))
+      continue
+    }
+    if (patch === undefined || (meta.status !== "added" && !before.has(meta.file))) {
       entries.set(meta.file, null)
       continue
     }

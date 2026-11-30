@@ -1,29 +1,25 @@
-import type { SnapshotFileDiff } from "@kilocode/sdk/v2/client"
+import { createHash } from "node:crypto"
+import type { DiffFile } from "../types"
 
-export function hashFileDiffs(
-  diffs: Array<
-    SnapshotFileDiff & {
-      tracked?: boolean
-      generatedLike?: boolean
-      summarized?: boolean
-      stamp?: string
-    }
-  >,
-): string {
-  return diffs
-    .map((diff) => {
-      const content = diff.summarized ? "" : diff.patch
-      return [
+export function hashFileDiffs(diffs: Omit<DiffFile, "before" | "after">[]): string {
+  if (!diffs.length) return ""
+  const hash = createHash("sha256")
+  for (const diff of diffs) {
+    const patch = diff.summarized ? "" : (diff.patch ?? "")
+    hash.update(
+      JSON.stringify([
         diff.file,
         diff.status,
         diff.additions,
         diff.deletions,
-        diff.tracked ? "tracked" : "untracked",
-        diff.generatedLike ? "generated" : "source",
-        diff.summarized ? "summary" : "detail",
-        diff.stamp ?? "",
-        content,
-      ].join(":")
-    })
-    .join("|")
+        !!diff.tracked,
+        !!diff.generatedLike,
+        !!diff.summarized,
+        diff.stamp,
+        patch.length,
+      ]),
+    )
+    if (patch) hash.update(patch)
+  }
+  return hash.digest("hex")
 }

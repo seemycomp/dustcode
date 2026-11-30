@@ -1,4 +1,9 @@
-import type { Part } from "../types/messages"
+import type { Message, Part } from "../types/messages"
+
+// Bodies belong to the part store or stash, not to a second history snapshot.
+export function metadata(message: Message): Message {
+  return message.parts ? { ...message, parts: undefined } : message
+}
 
 export function isolate(part: Part): Part {
   return { ...part }

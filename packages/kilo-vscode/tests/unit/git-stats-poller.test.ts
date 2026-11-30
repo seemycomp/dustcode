@@ -181,6 +181,36 @@ describe("GitOps", () => {
 })
 
 describe("GitStatsPoller", () => {
+  it("defers hidden stats until requested and resumes immediately on reveal", async () => {
+    let scans = 0
+    const poller = new GitStatsPoller({
+      git: gitOps(async () => ""),
+      source: {
+        ...source(async () => []),
+        refs: async () => {
+          scans++
+          return { oids: new Map(), upstreams: new Map() }
+        },
+      },
+      getWorkspaceRoot: () => "/repo",
+      getWorktrees: () => [],
+      onStats: () => undefined,
+      onLocalStats: () => undefined,
+      log: () => undefined,
+    })
+    try {
+      poller.setVisible(false)
+      poller.setEnabled(true)
+      expect(scans).toBe(0)
+      await poller.snapshot(true)
+      expect(scans).toBe(1)
+      poller.setVisible(true)
+      expect(scans).toBe(2)
+    } finally {
+      poller.stop()
+    }
+  })
+
   it("uses isolated ref worktree maps for linked worktrees in two repositories", async () => {
     const roots = await Promise.all([
       fs.promises.mkdtemp(path.join(os.tmpdir(), "gsp-isolated-one-")),

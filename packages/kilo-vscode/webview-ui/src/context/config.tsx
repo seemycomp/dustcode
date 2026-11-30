@@ -8,7 +8,7 @@
  * changes into a single write (which triggers disposeAll on the CLI).
  */
 
-import { createContext, useContext, createSignal, createMemo, onCleanup } from "solid-js"
+import { batch, createContext, useContext, createSignal, createMemo, onCleanup } from "solid-js"
 import type { ParentComponent, Accessor } from "solid-js"
 import { useVSCode } from "./vscode"
 import type {
@@ -28,6 +28,7 @@ import {
   retainUnconfirmedMcpRemovals,
   stripNulls,
   resolveConfig,
+  unconfirmed,
 } from "../utils/config-utils"
 import { splitConfigByScope } from "../utils/config-scope"
 
@@ -51,7 +52,7 @@ interface ConfigContextValue {
   shortcuts: Accessor<{ bindings: Record<string, string>; selection: boolean }>
   features: Accessor<FeatureFlags>
   loading: Accessor<boolean>
-  isDirty: Accessor<boolean>
+  isDirty: (scope?: "config") => boolean
   saving: Accessor<boolean>
   saveError: Accessor<SaveError | null>
   updateConfig: (partial: Partial<Config>) => void
@@ -76,7 +77,12 @@ function loadedSettings(message: ExtensionMessage): Record<string, unknown> | un
     }
   }
   if (message.type === "indexingSettingsLoaded") {
-    return { "indexing.showButtonWhenDisabled": message.settings.showButtonWhenDisabled }
+    return {
+      "indexing.showButtonWhenDisabled": message.settings.showButtonWhenDisabled,
+      "indexing.consent": message.settings.consent,
+      "indexing.projects": message.settings.projects,
+      "indexing.projectId": message.settings.projectId,
+    }
   }
   if (message.type === "chatSettingsLoaded") {
     return {
@@ -115,24 +121,33 @@ export const ConfigProvider: ParentComponent = (props) => {
   const [removedMcp, setRemovedMcp] = createSignal<Set<string>>(new Set())
   const [settingsDraft, setSettingsDraft] = createSignal<Record<string, unknown>>({})
   const [bindings, setBindings] = createSignal<{ global?: SettingsConfigBinding; project?: SettingsConfigBinding }>({})
-  const isDirty = createMemo(
+  const configDirty = createMemo(
     () =>
       has(draft() as Record<string, unknown>) ||
       has(globalDraft() as Record<string, unknown>) ||
-      has(projectDraft() as Record<string, unknown>) ||
-      has(settingsDraft()),
+      has(projectDraft() as Record<string, unknown>),
   )
+  const isDirty = (scope?: "config") => configDirty() || (scope !== "config" && has(settingsDraft()))
   // Last config received from the server — used to revert on discard
   const [saved, setSaved] = createSignal<Config>({})
   const [savedGlobal, setSavedGlobal] = createSignal<Config>({})
   const [savedProject, setSavedProject] = createSignal<Config>({})
   const [savedSettings, setSavedSettings] = createSignal<Record<string, unknown>>({})
-  // True while a saveConfig() write is in-flight — used to clear draft on success
-  // and to guard against stale configLoaded messages overwriting optimistic state.
-  const [saving, setSaving] = createSignal(false)
+  const [submitted, setSubmitted] = createSignal<{ id: string; draft: Config; global: Config; project: Config }>()
+  const [local, setLocal] = createSignal<{ id: string; settings: Record<string, unknown> }>()
+  const saving = () => submitted() !== undefined || local() !== undefined
   // Error from the most recent saveConfig() attempt, or null if no error.
   // Cleared when the user edits the draft again or starts a new save.
   const [saveError, setSaveError] = createSignal<SaveError | null>(null)
+  function failed(error: SaveError) {
+    setSaveError((prev) =>
+      prev ? { message: `${prev.message}; ${error.message}`, details: prev.details ?? error.details } : error,
+    )
+  }
+
+  function edited() {
+    if (!saving() && !expired) setSaveError(null)
+  }
   const updateCollections = (next: ConfigCollections | undefined) => {
     if (next !== undefined) setCollections(next)
   }
@@ -170,11 +185,45 @@ export const ConfigProvider: ParentComponent = (props) => {
     if (message.type !== "shortcutContext") return
     setShortcuts({ bindings: message.bindings, selection: message.selection })
   })
+  function confirm(id: string, scopes: Array<"global" | "project">) {
+    const sent = submitted()
+    if (!sent || sent.id !== id) return false
+    const global = scopes.includes("global")
+    const project = scopes.includes("project")
+    const split = splitConfigByScope(sent.draft)
+    setDraft((draft) => unconfirmed(draft, { ...(global && split.global), ...(project && split.project) }))
+    if (global) setGlobalDraft((draft) => unconfirmed(draft, sent.global))
+    if (project) setProjectDraft((draft) => unconfirmed(draft, sent.project))
+    setSubmitted(undefined)
+    return true
+  }
+
+  function confirmSettings(message: Extract<ExtensionMessage, { type: "settingsSaveResult" }>) {
+    const sent = local()
+    if (!sent || sent.id !== message.requestId) return
+    const draft = { ...settingsDraft() }
+    const saved = { ...savedSettings() }
+    for (const [key, value] of Object.entries(sent.settings)) {
+      if (Object.hasOwn(message.errors, key) || !Object.hasOwn(draft, key)) continue
+      saved[key] = value
+      if (Object.is(draft[key], value)) delete draft[key]
+    }
+    setSavedSettings(saved)
+    setSettingsDraft(draft)
+    setLocal(undefined)
+    const errors = Object.entries(message.errors).map(([key, error]) => `${key}: ${error}`)
+    if (errors.length) failed({ message: errors.join("; ") })
+  }
+
   function receive(message: ExtensionMessage) {
-    if (message.type === "configLoaded") {
+    if (message.type === "settingsSaveResult") return confirmSettings(message)
+    if (message.type === "configLoaded" || message.type === "configUpdated") {
       // Skip if a save is in-flight — a stale configLoaded must not overwrite
       // the optimistically-updated state while the write is being confirmed.
-      if (saving()) return
+      if (message.type === "configLoaded" && submitted()) return
+      if (message.type === "configUpdated" && message.requestId !== undefined) {
+        if (!confirm(message.requestId, ["global", "project"])) return
+      }
       // Re-apply the draft on top so pending changes (e.g. a toggled switch the
       // user hasn't saved yet) stay visible instead of snapping back.
       const server = hideRemovedMcp(message.config, removedMcp())
@@ -196,78 +245,32 @@ export const ConfigProvider: ParentComponent = (props) => {
         setProjectConfig(mergeScopedConfig(project, hideRemovedMcp(projectDraft() as Config, removedMcp())))
         setSavedProject(project)
       }
-      setRemovedMcp((current) => retainUnconfirmedMcpRemovals(current, message.config))
+      if (message.type === "configLoaded") {
+        setRemovedMcp((current) => retainUnconfirmedMcpRemovals(current, message.config))
+        setLoading(false)
+      }
       updateCollections(message.collections)
-      setLoading(false)
       return
     }
     if (message.type === "globalConfigLoaded") {
-      if (saving()) return
+      if (submitted()) return
       const server = hideRemovedMcp(message.config, removedMcp())
       setGlobalConfig(mergeScopedConfig(server, hideRemovedMcp(globalDraft() as Config, removedMcp())))
       setSavedGlobal(server)
       return
     }
-    if (message.type === "configUpdated") {
-      if (saving()) {
-        // This configUpdated is the confirmation of our saveConfig() write.
-        // Clear the draft now that the server has confirmed the write.
-        setSaving(false)
-        setDraft({})
-        setGlobalDraft({})
-        setProjectDraft({})
-        setSaveError(null)
-        setConfig(hideRemovedMcp(message.config, removedMcp()))
-        if (message.globalConfig !== undefined) {
-          const global = hideRemovedMcp(message.globalConfig, removedMcp())
-          setGlobalConfig(global)
-          setSavedGlobal(global)
-        }
-        if (message.projectConfig !== undefined) {
-          const project = hideRemovedMcp(message.projectConfig, removedMcp())
-          setProjectConfig(project)
-          setSavedProject(project)
-        }
-        updateCollections(message.collections)
-        setFeatures(message.features)
-        setBindings(message.bindings ?? bindings())
-      } else {
-        // configUpdated from a different source (e.g. PermissionDock save).
-        // Re-apply the draft on top so pending settings changes are preserved.
-        setConfig(
-          resolveConfig(
-            hideRemovedMcp(message.config, removedMcp()),
-            hideRemovedMcp(draft() as Config, removedMcp()),
-            has(draft() as Record<string, unknown>),
-          ),
-        )
-        if (message.globalConfig !== undefined) {
-          const global = hideRemovedMcp(message.globalConfig, removedMcp())
-          setGlobalConfig(mergeScopedConfig(global, hideRemovedMcp(globalDraft() as Config, removedMcp())))
-          setSavedGlobal(global)
-        }
-        if (message.projectConfig !== undefined) {
-          const project = hideRemovedMcp(message.projectConfig, removedMcp())
-          setProjectConfig(mergeScopedConfig(project, hideRemovedMcp(projectDraft() as Config, removedMcp())))
-          setSavedProject(project)
-        }
-        updateCollections(message.collections)
-        setFeatures(message.features)
-        setBindings(message.bindings ?? bindings())
-      }
-      if (message.settings) mergeSettings(message.settings)
-      setSaved(hideRemovedMcp(message.config, removedMcp()))
-      return
-    }
   }
   // A fresh binding must not make an old project's unsaved draft writable again.
-  const unsubscribe = vscode.onMessage((message) => { if (!expired) receive(message) })
+  const unsubscribe = vscode.onMessage((message) => {
+    if (!expired) batch(() => receive(message))
+  })
   const unsubscribeExpired = vscode.onMessage((message: ExtensionMessage) => {
     if (message.type !== "configBindingExpired") return
     setBindings({})
     if (message.reason === "project-changed") {
       setLoading(true)
-      setSaving(false)
+      setSubmitted(undefined)
+      setLocal(undefined)
       expired = isDirty()
     }
     if (isDirty()) {
@@ -277,52 +280,24 @@ export const ConfigProvider: ParentComponent = (props) => {
     vscode.postMessage({ type: "requestConfig" })
   })
   const unsubscribeFailure = vscode.onMessage((message: ExtensionMessage) => {
-    if (message.type !== "configUpdateFailed") return
-    setSaving(false)
-    if (message.completedScopes?.length) {
-      const split = splitConfigByScope(draft())
-      const remaining = message.completedScopes.includes("global")
-        ? split.project
-        : message.completedScopes.includes("project")
-          ? split.global
-          : draft()
-      setDraft(message.completedScopes.length === 2 ? {} : remaining)
+    if (message.type !== "configUpdateFailed" || !confirm(message.requestId, message.completedScopes ?? [])) return
+    if (message.completedScopes?.includes("global") && message.globalConfig) {
+      const global = hideRemovedMcp(message.globalConfig, removedMcp())
+      setGlobalConfig(mergeScopedConfig(global, globalDraft()))
+      setSavedGlobal(global)
     }
-    if (message.completedScopes?.includes("global")) {
-      setGlobalDraft({})
-      if (message.globalConfig) {
-        setGlobalConfig(message.globalConfig)
-        setSavedGlobal(message.globalConfig)
-      }
-    }
-    if (message.completedScopes?.includes("project")) {
-      setProjectDraft({})
-      if (message.projectConfig) {
-        setProjectConfig(message.projectConfig)
-        setSavedProject(message.projectConfig)
-      }
+    if (message.completedScopes?.includes("project") && message.projectConfig) {
+      const project = hideRemovedMcp(message.projectConfig, removedMcp())
+      setProjectConfig(mergeScopedConfig(project, projectDraft()))
+      setSavedProject(project)
     }
     if (message.config) {
-      setConfig(resolveConfig(message.config, draft(), has(draft() as Record<string, unknown>)))
-      setSaved(message.config)
+      const server = hideRemovedMcp(message.config, removedMcp())
+      setConfig(resolveConfig(server, draft(), has(draft() as Record<string, unknown>)))
+      setSaved(server)
     }
     if (message.bindings) setBindings(message.bindings)
-    setSaveError({ message: message.message, details: message.details })
-  })
-  const unsubscribeIndexing = vscode.onMessage((message: ExtensionMessage) => {
-    if (message.type !== "indexingSettingsLoaded") return
-    mergeSettings({
-      "indexing.showButtonWhenDisabled": message.settings.showButtonWhenDisabled,
-      "indexing.consent": message.settings.consent,
-      "indexing.projects": message.settings.projects,
-      "indexing.projectId": message.settings.projectId,
-    })
-  })
-  const unsubscribeChat = vscode.onMessage((message: ExtensionMessage) => {
-    if (message.type !== "chatSettingsLoaded") return
-    mergeSettings({
-      "chat.shiftTabCyclesVariant": message.settings.shiftTabCyclesVariant,
-    })
+    failed({ message: message.message, details: message.details })
   })
 
   onCleanup(() => {
@@ -332,13 +307,15 @@ export const ConfigProvider: ParentComponent = (props) => {
     unsubscribe()
     unsubscribeExpired()
     unsubscribeFailure()
-    unsubscribeIndexing()
-    unsubscribeChat()
   })
 
   function mergeSettings(patch: Record<string, unknown>) {
     setSavedSettings((prev) => ({ ...prev, ...patch }))
-    setSettings((prev) => ({ ...prev, ...patch, ...settingsDraft() }))
+    const draft = settingsDraft()
+    const visible = settings()
+    if (Object.entries(patch).some(([key, value]) => !Object.hasOwn(draft, key) && !Object.is(visible[key], value))) {
+      setSettings({ ...visible, ...patch, ...draft })
+    }
   }
 
   const requestInitialData = () => {
@@ -377,27 +354,25 @@ export const ConfigProvider: ParentComponent = (props) => {
     setConfig((prev) => stripNulls(deepMerge(prev, partial)))
     // Accumulate in draft — will be sent on saveConfig()
     setDraft((prev) => deepMerge(prev as Config, partial))
-    // Clear any stale error from a previous failed save — the user is editing
-    // again, so the old error message no longer reflects the current draft.
-    setSaveError(null)
+    edited()
   }
 
   function updateGlobalConfig(partial: Partial<Config>) {
     setGlobalConfig((prev) => mergeScopedConfig(prev, partial))
     setGlobalDraft((prev) => deepMerge(prev as Config, partial))
-    setSaveError(null)
+    edited()
   }
 
   function updateProjectConfig(partial: Partial<Config>) {
     setProjectConfig((prev) => mergeScopedConfig(prev, partial))
     setProjectDraft((prev) => deepMerge(prev as Config, partial))
-    setSaveError(null)
+    edited()
   }
 
   function updateSetting(key: string, value: unknown) {
     setSettings((prev) => ({ ...prev, [key]: value }))
     setSettingsDraft((prev) => ({ ...prev, [key]: value }))
-    setSaveError(null)
+    edited()
   }
 
   /**
@@ -415,11 +390,12 @@ export const ConfigProvider: ParentComponent = (props) => {
       delete next[key]
       return next
     })
-    setSaveError(null)
+    edited()
     vscode.postMessage({ type: "updateSetting", key: writeKey ?? key, value })
   }
 
   function saveConfig() {
+    if (saving()) return
     if (expired) {
       setSaveError({ message: "The Settings project changed. Discard or reload before saving." })
       return
@@ -428,34 +404,28 @@ export const ConfigProvider: ParentComponent = (props) => {
     const globals = globalDraft()
     const projects = projectDraft()
     const pending = settingsDraft()
-    const configDirty = has(changes as Record<string, unknown>)
-    const globalDirty = has(globals as Record<string, unknown>)
-    const projectDirty = has(projects as Record<string, unknown>)
-    const settingsDirty = has(pending)
-    if (!configDirty && !globalDirty && !projectDirty && !settingsDirty) return
-    // Don't clear draft/isDirty yet — wait for configUpdated confirmation.
-    // If the write fails, the save bar stays visible so the user can retry.
-    setSaving(true)
+    if (!isDirty()) return
+    const requestId = crypto.randomUUID()
     setSaveError(null)
-    if (settingsDirty) {
-      for (const [key, value] of Object.entries(pending)) {
-        vscode.postMessage({ type: "updateSetting", key, value })
-      }
-      setSavedSettings((prev) => ({ ...prev, ...pending }))
-      setSettingsDraft({})
+    if (has(pending)) {
+      setLocal({ id: requestId, settings: pending })
+      vscode.postMessage({
+        type: "saveSettings",
+        requestId,
+        settings: Object.entries(pending).map(([key, value]) => ({ key, value })),
+      })
     }
-    if (!configDirty && !globalDirty && !projectDirty) {
-      setSaving(false)
-      return
-    }
+    if (!configDirty()) return
     // Split so per-project settings (e.g. commit_message.prompt) land in the
     // workspace's kilo.json instead of the global one. Send one message so the
     // extension confirms only after both scopes are saved.
     const split = splitConfigByScope(changes)
     const next = deepMerge(split.global as Config, globals)
     const project = deepMerge(split.project as Config, projects)
+    setSubmitted({ id: requestId, draft: changes, global: globals, project: projects })
     vscode.postMessage({
       type: "updateConfig",
+      requestId,
       config: pruneConfigSet(next) as Config,
       projectConfig: pruneConfigSet(project) as Config,
       globalUnset: configUnsetPaths(next),

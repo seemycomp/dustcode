@@ -17,6 +17,22 @@ export function deepMerge(target: Config, source: Partial<Config>): Config {
   return result as Config
 }
 
+/** Drop confirmed leaves, keeping edits (including new unset paths) made after Save. */
+export function unconfirmed(draft: Config, sent: Config): Config {
+  const remaining: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(draft)) {
+    const previous = sent[key as keyof Config]
+    if (Object.hasOwn(sent, key) && value === previous) continue
+    if (isRecord(value) && isRecord(previous)) {
+      const nested = unconfirmed(value, previous)
+      if (Object.keys(nested).length) remaining[key] = nested
+      continue
+    }
+    remaining[key] = value
+  }
+  return remaining
+}
+
 function stripUndefined(value: unknown): unknown {
   if (!isRecord(value)) return value
   return Object.fromEntries(

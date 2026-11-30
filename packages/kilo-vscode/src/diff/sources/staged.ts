@@ -19,6 +19,7 @@ import {
   showBlobBytes,
   stamp,
   summarize,
+  textDetail,
   type FileEntry,
 } from "./git-status"
 
@@ -149,22 +150,9 @@ export function createStagedDiffSource(opts: StagedDiffSourceOptions = {}): Diff
       const result = await git.execGit(
         ["-c", "core.quotepath=false", "diff", "--cached", "--no-ext-diff", "--no-renames", "HEAD", "--", file],
         dir,
+        { limit: MAX_DETAIL_BYTES },
       )
-      const patch = result.code === 0 ? result.stdout : undefined
-      const summarized = before === "" && after === "" && entry.status === "modified"
-      return {
-        file,
-        before,
-        after,
-        patch,
-        additions: entry.additions,
-        deletions: entry.deletions,
-        status: entry.status,
-        tracked: true,
-        generatedLike: entry.generatedLike,
-        summarized,
-        stamp: entry.stamp ?? `${entry.status}:${entry.additions}:${entry.deletions}`,
-      }
+      return textDetail(entry, before, after, result)
     },
 
     dispose(): void {

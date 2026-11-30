@@ -140,6 +140,7 @@ export async function handlePermissionResponse(
   approvedAlways: string[],
   deniedAlways: string[],
   feedback?: string,
+  sessionPattern?: string,
 ): Promise<void> {
   const client = ctx.client
   if (!client) {
@@ -176,6 +177,7 @@ export async function handlePermissionResponse(
       approvedAlways,
       deniedAlways,
       message: feedback,
+      ...(sessionPattern !== undefined && { sessionGrant: { sessionID, pattern: sessionPattern } }),
     })
     if (error) {
       if (isNotFoundError(error)) {

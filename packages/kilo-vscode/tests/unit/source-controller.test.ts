@@ -1,4 +1,4 @@
-import { describe, it, expect } from "bun:test"
+import { describe, it, expect, spyOn } from "bun:test"
 import { SourceController } from "../../src/diff/SourceController"
 import type { DiffSource, DiffSourceDescriptor, DiffSourceFetch } from "../../src/diff/sources/types"
 
@@ -36,6 +36,37 @@ const byType = (posted: unknown[], type: string) =>
   })
 
 describe("SourceController.activate", () => {
+  it("slows unchanged polling and restores the fast cadence after a change", async () => {
+    const timers = spyOn(globalThis, "setTimeout")
+    let content = "first"
+    const { controller } = make({
+      workspace: {
+        descriptor: WORKSPACE_DESC,
+        async fetch() {
+          return { diffs: [{ file: "f", additions: 1, deletions: 0, patch: content }] }
+        },
+      },
+    })
+    controller.setContext({ workspaceRoot: "/repo" })
+    try {
+      await controller.activate("workspace")
+      for (const delay of [2500, 5000, 10000, 15000, 15000]) {
+        const [tick, ms] = timers.mock.calls.at(-1)!
+        expect(ms).toBe(delay)
+        clearTimeout(timers.mock.results.at(-1)!.value)
+        await tick()
+      }
+      content = "changed"
+      const [tick] = timers.mock.calls.at(-1)!
+      clearTimeout(timers.mock.results.at(-1)!.value)
+      await tick()
+      expect(timers.mock.calls.at(-1)?.[1]).toBe(2500)
+    } finally {
+      controller.stop()
+      timers.mockRestore()
+    }
+  })
+
   it("builds, fetches, and posts available sources + capabilities + diffs", async () => {
     let fetches = 0
     const source: DiffSource = {

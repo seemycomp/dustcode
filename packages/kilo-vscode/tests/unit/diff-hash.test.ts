@@ -33,6 +33,13 @@ describe("hashFileDiffs", () => {
     expect(hashFileDiffs([diff()])).toBe(hashFileDiffs([diff()]))
   })
 
+  it("keeps a bounded fingerprint even for large patches", () => {
+    const patch = "+line\n".repeat(100_000)
+    const key = hashFileDiffs([diff({ patch })])
+    expect(key.length).toBeLessThanOrEqual(64)
+    expect(hashFileDiffs([diff({ patch: patch + "!" })])).not.toBe(key)
+  })
+
   it("changes when any metadata field changes", () => {
     const base = hashFileDiffs([diff()])
     expect(hashFileDiffs([diff({ file: "other.ts" })])).not.toBe(base)

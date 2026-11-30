@@ -819,6 +819,8 @@ export interface ConfigLoadedMessage {
 
 export interface ConfigUpdatedMessage {
   type: "configUpdated"
+  /** Only the reply to a Settings save carries its request ID. */
+  requestId?: string
   config: Config
   globalConfig?: Config
   projectConfig?: Config
@@ -830,6 +832,7 @@ export interface ConfigUpdatedMessage {
 
 export interface ConfigUpdateFailedMessage {
   type: "configUpdateFailed"
+  requestId: string
   message: string
   details?: string
   completedScopes?: Array<"global" | "project">
@@ -837,6 +840,13 @@ export interface ConfigUpdateFailedMessage {
   globalConfig?: Config
   projectConfig?: Config
   bindings?: { global?: SettingsConfigBinding; project?: SettingsConfigBinding }
+}
+
+export interface SettingsSaveResultMessage {
+  type: "settingsSaveResult"
+  requestId: string
+  /** Every submitted key not listed here was successfully written. */
+  errors: Record<string, string>
 }
 
 export interface ConfigBindingExpiredMessage {
@@ -1972,6 +1982,7 @@ export type ExtensionMessage =
   | ConfigLoadedMessage
   | ConfigUpdatedMessage
   | ConfigUpdateFailedMessage
+  | SettingsSaveResultMessage
   | ConfigBindingExpiredMessage
   | GlobalConfigLoadedMessage
   | NotificationSettingsLoadedMessage

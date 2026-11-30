@@ -4,7 +4,8 @@
  * Includes a copy-to-clipboard button that appears on hover.
  */
 
-import { Component, createEffect, createSignal, onCleanup } from "solid-js"
+import { Component, createEffect, onCleanup } from "solid-js"
+import { useCopyFeedback } from "@kilocode/kilo-ui/context/clipboard"
 import { deferredHighlight } from "@kilocode/kilo-ui/context/marked"
 import { IconButton } from "@kilocode/kilo-ui/icon-button"
 import { Tooltip } from "@kilocode/kilo-ui/tooltip"
@@ -12,7 +13,7 @@ import { useLanguage } from "../../context/language"
 
 export const PermissionCommand: Component<{ command: string; plain?: boolean }> = (props) => {
   const language = useLanguage()
-  const [copied, setCopied] = createSignal(false)
+  const { copied, copy } = useCopyFeedback()
   const state = { signal: { aborted: false } }
   let ref: HTMLDivElement | undefined
 
@@ -38,12 +39,6 @@ export const PermissionCommand: Component<{ command: string; plain?: boolean }> 
     state.signal.aborted = true
   })
 
-  const copy = () => {
-    navigator.clipboard.writeText(props.command)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
-
   return (
     <div data-slot="permission-command">
       <div data-slot="permission-command-code" ref={ref} />
@@ -54,7 +49,7 @@ export const PermissionCommand: Component<{ command: string; plain?: boolean }> 
           size="small"
           data-slot="permission-command-copy"
           data-copied={copied() ? "" : undefined}
-          onClick={copy}
+          onClick={() => copy(props.command)}
           aria-label={language.t("ui.permission.copyCommand")}
         />
       </Tooltip>

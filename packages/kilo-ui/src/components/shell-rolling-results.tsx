@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from
 import stripAnsi from "strip-ansi"
 import type { ToolPart } from "@kilocode/sdk/v2"
 import { useReducedMotion } from "../hooks/use-reduced-motion"
+import { useCopyFeedback } from "../context/clipboard"
 import { useI18n } from "../context/i18n"
 import { deferredHighlight } from "../context/marked"
 import { escapeHtml } from "../util/escape-html"
@@ -92,7 +93,7 @@ function ShellExpanded(props: { cmd: string; out: string; open: boolean }) {
   let bodyRef: HTMLDivElement | undefined
   let scrollRef: HTMLDivElement | undefined
   let topRef: HTMLDivElement | undefined
-  const [copied, setCopied] = createSignal(false)
+  const { copied, copy } = useCopyFeedback()
   const [cap, setCap] = createSignal(max)
 
   const updateMask = () => {
@@ -134,14 +135,11 @@ function ShellExpanded(props: { cmd: string; out: string; open: boolean }) {
     onOpen: updateMask,
   })
 
-  const handleCopy = async (e: MouseEvent) => {
+  const handleCopy = (e: MouseEvent) => {
     e.stopPropagation()
     const cmd = props.cmd ? `$ ${props.cmd}` : ""
     const text = `${cmd}${props.out ? `${cmd ? "\n\n" : ""}${props.out}` : ""}`
-    if (!text) return
-    await navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    return copy(text)
   }
 
   return (

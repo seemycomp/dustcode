@@ -59,7 +59,7 @@ const viewerMessages: Messages = {
 
 /**
  * Owns the active DiffSource for a panel: builds it via the injected `build`
- * function, runs an initial fetch, and then polls on a fixed interval with
+ * function, runs an initial fetch, and then polls with idle backoff and
  * hash-dedup. Posts loading / diffs / notice messages to the webview, and
  * disposes the source on swap or teardown.
  *
@@ -76,7 +76,8 @@ export class SourceController {
   private ctx: PanelContext | undefined
   private activeId: string | undefined
   private active: DiffSource | undefined
-  private interval: ReturnType<typeof setInterval> | undefined
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private delay = DIFF_POLL_INTERVAL_MS
   private lastHash: string | undefined
   private epoch = 0
   private revision = crypto.randomUUID()
@@ -104,7 +105,7 @@ export class SourceController {
   }
 
   get isPolling(): boolean {
-    return this.interval !== undefined
+    return this.timer !== undefined
   }
 
   async setVisible(visible: boolean): Promise<void> {
@@ -255,7 +256,8 @@ export class SourceController {
         this.send(this.messages.notice?.(source, result.notice))
       }
 
-      const hash = hashFileDiffs(result.diffs as never)
+      const hash = hashFileDiffs(result.diffs)
+      this.delay = initial || hash !== this.lastHash ? DIFF_POLL_INTERVAL_MS : Math.min(15_000, this.delay * 2)
       if (initial || hash !== this.lastHash) {
         this.lastHash = hash
         this.send(this.messages.diffs(source, result.diffs))
@@ -293,26 +295,22 @@ export class SourceController {
 
   private startPolling(source: DiffSource, epoch: number): void {
     this.stopPolling()
-    let busy = false
     // Polling outlives the request that activated or resumed this source.
     this.background(() => {
-      this.interval = setInterval(async () => {
-        if (busy) return
-        busy = true
-        // Self-cancel when the tick reports the source is done
-        const keep = await this.fetch(source, epoch, false).finally(() => {
-          busy = false
-        })
-        if (!keep && this.epoch === epoch && this.active === source) this.stopPolling()
-      }, DIFF_POLL_INTERVAL_MS)
+      const timer = setTimeout(async () => {
+        const keep = await this.fetch(source, epoch, false)
+        // Hiding or switching the panel invalidates this chain, even mid-fetch.
+        if (this.timer !== timer) return
+        this.timer = undefined
+        if (keep) this.startPolling(source, epoch)
+      }, this.delay)
+      this.timer = timer
     })
   }
 
   private stopPolling(): void {
-    if (this.interval) {
-      clearInterval(this.interval)
-      this.interval = undefined
-    }
+    clearTimeout(this.timer)
+    this.timer = undefined
   }
 
   private fetch(source: DiffSource, epoch: number, initial: boolean, force = false): Promise<boolean> {

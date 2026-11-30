@@ -17,6 +17,7 @@ export interface ServerInstance {
 
 const STARTUP_TIMEOUT_SECONDS = 30
 const STARTUP_OUTPUT_LIMIT = 1024
+const STARTUP_STDERR_LIMIT = 16 * 1024
 
 type WorkspaceFolderLike = { uri: { fsPath: string } }
 type ServerExitListener = (code: number | null, signal: NodeJS.Signals | null) => void
@@ -44,6 +45,7 @@ export function resolveClaudeMigrationEnv(env: NodeJS.ProcessEnv, enabled: boole
 }
 
 export class ServerManager {
+  private readonly lifetime = new AbortController()
   private instance: ServerInstance | null = null
   private startupPromise: Promise<ServerInstance> | null = null
 
@@ -57,6 +59,7 @@ export class ServerManager {
    * Get or start the server instance
    */
   async getServer(): Promise<ServerInstance> {
+    this.lifetime.signal.throwIfAborted()
     console.log("[Dustcode] ServerManager: 🔍 getServer called")
     if (this.instance) {
       console.log("[Dustcode] ServerManager: ♻️ Returning existing instance:", { port: this.instance.port })
@@ -71,9 +74,7 @@ export class ServerManager {
     console.log("[Dustcode] ServerManager: 🚀 Starting new server instance...")
     this.startupPromise = this.startServer()
     try {
-      this.instance = await this.startupPromise
-      console.log("[Dustcode] ServerManager: ✅ Server started successfully:", { port: this.instance.port })
-      return this.instance
+      return await this.startupPromise
     } finally {
       this.startupPromise = null
     }
@@ -96,112 +97,163 @@ export class ServerManager {
     console.log("[Dustcode] ServerManager: 📄 CLI isFile:", stat.isFile())
     console.log("[Dustcode] ServerManager: 📄 CLI mode (octal):", (stat.mode & 0o777).toString(8))
 
-    const extraEnv = await this.env?.()
+    const signal = this.lifetime.signal
+    const canceled = Promise.withResolvers<never>()
+    const abort = () => canceled.reject(signal.reason)
+    signal.addEventListener("abort", abort, { once: true })
+    try {
+      const extraEnv = await Promise.race([this.env?.(), canceled.promise])
+      signal.throwIfAborted()
+      const server = await this.wait(this.spawn(cliPath, password, extraEnv), cliPath, password)
+      signal.throwIfAborted()
+      return server
+    } finally {
+      signal.removeEventListener("abort", abort)
+    }
+  }
+
+  private spawn(cliPath: string, password: string, extraEnv?: Record<string, string>): ChildProcess {
+    console.log("[Dustcode] ServerManager: 🎬 Spawning CLI process:", cliPath, ["serve", "--port", "0"])
+    const cfg = vscode.workspace.getConfiguration("dustcode")
+    const claudeCompat = cfg.get<boolean>("claudeCodeCompat", false)
+    const claudeMigration = resolveClaudeMigrationEnv(
+      { ...environment(), ...(extraEnv ?? {}) },
+      cfg.get<boolean>("experimental.claudeMigration", false),
+    )
+    // Pin cwd so the CLI doesn't inherit the extension host's cwd ("/" under F5 debug)
+    // or "$HOME" in empty VS Code windows.
+    const folders = vscode.workspace.workspaceFolders
+    const spawnCwd = resolveServerCwd(folders, this.context.globalStorageUri.fsPath)
+    ensureServerCwd(spawnCwd)
+    const indexingEnv = resolveIndexingEnv(folders)
+    const localCli =
+      this.context.extensionMode === vscode.ExtensionMode.Development ||
+      fs.existsSync(path.join(this.context.extensionPath, "bin", ".cli-version"))
+    const bwrapEnv = resolveLocalBwrapEnv(this.context.extensionPath, localCli)
+    // TLS / corporate-proxy support:
+    //   - Default NODE_USE_SYSTEM_CA=1 so the bundled Bun CLI trusts the OS
+    //     trust store (Windows cert store, macOS keychain, Linux /etc/ssl).
+    //     Mirrors VS Code's `http.systemCertificates` default (true).
+    //   - Allow users behind MITM proxies to point at a custom CA bundle via
+    //     `kilo-code.new.extraCaCerts` (NODE_EXTRA_CA_CERTS).
+    //   - Honor VS Code's `http.proxyStrictSSL=false` as an explicit opt-out
+    //     from verification, matching what VS Code already does for its own
+    //     requests. Users explicitly set that; we don't flip it ourselves.
+    // All three are overridable by the user's environment.
+    const extraCaCerts = cfg.get<string>("extraCaCerts", "").trim()
+    const proxyStrictSSL = vscode.workspace.getConfiguration("http").get<boolean>("proxyStrictSSL", true)
+    return spawn(cliPath, ["serve", "--port", "0"], {
+      cwd: spawnCwd,
+      env: {
+        NODE_USE_SYSTEM_CA: "1",
+        ...(extraCaCerts && { NODE_EXTRA_CA_CERTS: extraCaCerts }),
+        ...(!proxyStrictSSL && { NODE_TLS_REJECT_UNAUTHORIZED: "0" }),
+        ...resolveManagedServerEnv(process.env),
+        // VS Code's http.proxy / http.noProxy settings are not reflected in
+        // process.env, so spawned children bypass the user's configured proxy
+        // and fail behind corporate firewalls. Forward them as the standard
+        // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars that Bun's fetch and
+        // most HTTP clients already respect.
+        ...buildProxyEnv(),
+        // Force mimalloc (the allocator Bun ships with) to return freed pages
+        // to the OS immediately instead of retaining them in its arenas.
+        // Agent Manager polls Git in the host, but CLI tools still use piped
+        // children, where allocator retention is particularly visible on Windows.
+        // See oven-sh/bun#18265 and Jarred's workaround note in #21560.
+        MIMALLOC_PURGE_DELAY: "0",
+        KILO_SERVER_PASSWORD: password,
+        // The CLI watches this PID and exits if the extension host is hard-killed without a
+        // chance to run dispose(), so it is never orphaned. See parent-watchdog.ts.
+        KILO_PARENT_PID: String(process.pid),
+        KILO_CLIENT: "vscode",
+        KILO_ENABLE_QUESTION_TOOL: "true",
+        KILOCODE_FEATURE: "vscode-extension",
+        ...indexingEnv,
+        KILO_TELEMETRY_LEVEL: "off",
+        KILO_APP_NAME: "dustcode",
+        KILO_EDITOR_NAME: vscode.env.appName,
+        KILO_PLATFORM: "vscode",
+        KILO_MACHINE_ID: vscode.env.machineId,
+        KILO_APP_VERSION: this.context.extension.packageJSON.version,
+        KILO_VSCODE_VERSION: vscode.version,
+        KILOCODE_VERSION: this.context.extension.packageJSON.version,
+        KILOCODE_EDITOR_NAME: `${vscode.env.appName} ${vscode.version}`,
+        ...(!claudeCompat && { KILO_DISABLE_CLAUDE_CODE: "true" }),
+        ...resolveTreeSitterEnv(this.context.extensionPath),
+        ...bwrapEnv,
+        ...extraEnv,
+        KILO_EXPERIMENTAL_CLAUDE_MIGRATION: claudeMigration,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    })
+  }
+
+  private wait(serverProcess: ChildProcess, cliPath: string, password: string): Promise<ServerInstance> {
     return new Promise((resolve, reject) => {
-      console.log("[Dustcode] ServerManager: 🎬 Spawning CLI process:", cliPath, ["serve", "--port", "0"])
-      const cfg = vscode.workspace.getConfiguration("dustcode")
-      const claudeCompat = cfg.get<boolean>("claudeCodeCompat", false)
-      const claudeMigration = resolveClaudeMigrationEnv(
-        { ...environment(), ...(extraEnv ?? {}) },
-        cfg.get<boolean>("experimental.claudeMigration", false),
-      )
-      // Pin cwd so the CLI doesn't inherit the extension host's cwd ("/" under F5 debug)
-      // or "$HOME" in empty VS Code windows.
-      const folders = vscode.workspace.workspaceFolders
-      const spawnCwd = resolveServerCwd(folders, this.context.globalStorageUri.fsPath)
-      ensureServerCwd(spawnCwd)
-      const indexingEnv = resolveIndexingEnv(folders)
-      const localCli =
-        this.context.extensionMode === vscode.ExtensionMode.Development ||
-        fs.existsSync(path.join(this.context.extensionPath, "bin", ".cli-version"))
-      const bwrapEnv = resolveLocalBwrapEnv(this.context.extensionPath, localCli)
-      // TLS / corporate-proxy support:
-      //   - Default NODE_USE_SYSTEM_CA=1 so the bundled Bun CLI trusts the OS
-      //     trust store (Windows cert store, macOS keychain, Linux /etc/ssl).
-      //     Mirrors VS Code's `http.systemCertificates` default (true).
-      //   - Allow users behind MITM proxies to point at a custom CA bundle via
-      //     `kilo-code.new.extraCaCerts` (NODE_EXTRA_CA_CERTS).
-      //   - Honor VS Code's `http.proxyStrictSSL=false` as an explicit opt-out
-      //     from verification, matching what VS Code already does for its own
-      //     requests. Users explicitly set that; we don't flip it ourselves.
-      // All three are overridable by the user's environment.
-      const extraCaCerts = cfg.get<string>("extraCaCerts", "").trim()
-      const proxyStrictSSL = vscode.workspace.getConfiguration("http").get<boolean>("proxyStrictSSL", true)
-      const serverProcess = spawn(cliPath, ["serve", "--port", "0"], {
-        cwd: spawnCwd,
-        env: {
-          NODE_USE_SYSTEM_CA: "1",
-          ...(extraCaCerts && { NODE_EXTRA_CA_CERTS: extraCaCerts }),
-          ...(!proxyStrictSSL && { NODE_TLS_REJECT_UNAUTHORIZED: "0" }),
-          ...resolveManagedServerEnv(process.env),
-          // VS Code's http.proxy / http.noProxy settings are not reflected in
-          // process.env, so spawned children bypass the user's configured proxy
-          // and fail behind corporate firewalls. Forward them as the standard
-          // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars that Bun's fetch and
-          // most HTTP clients already respect.
-          ...buildProxyEnv(),
-          // Force mimalloc (the allocator Bun ships with) to return freed pages
-          // to the OS immediately instead of retaining them in its arenas.
-          // Without this, Bun.spawn's piped stdio accumulates ~2 MB of native
-          // RSS per call on Windows, causing the Agent Manager (which polls git
-          // once per second per worktree) to reach multi-GB RSS in minutes.
-          // See oven-sh/bun#18265 and Jarred's workaround note in #21560.
-          MIMALLOC_PURGE_DELAY: "0",
-          KILO_SERVER_PASSWORD: password,
-          // The CLI watches this PID and exits if the extension host is hard-killed without a
-          // chance to run dispose(), so it is never orphaned. See parent-watchdog.ts.
-          KILO_PARENT_PID: String(process.pid),
-          KILO_CLIENT: "vscode",
-          KILO_ENABLE_QUESTION_TOOL: "true",
-          KILOCODE_FEATURE: "vscode-extension",
-          ...indexingEnv,
-          KILO_TELEMETRY_LEVEL: "off",
-          KILO_APP_NAME: "dustcode",
-          KILO_EDITOR_NAME: vscode.env.appName,
-          KILO_PLATFORM: "vscode",
-          KILO_MACHINE_ID: vscode.env.machineId,
-          KILO_APP_VERSION: this.context.extension.packageJSON.version,
-          KILO_VSCODE_VERSION: vscode.version,
-          KILOCODE_VERSION: this.context.extension.packageJSON.version,
-          KILOCODE_EDITOR_NAME: `${vscode.env.appName} ${vscode.version}`,
-          ...(!claudeCompat && { KILO_DISABLE_CLAUDE_CODE: "true" }),
-          ...resolveTreeSitterEnv(this.context.extensionPath),
-          ...bwrapEnv,
-          ...extraEnv,
-          KILO_EXPERIMENTAL_CLAUDE_MIGRATION: claudeMigration,
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: true,
-      })
       console.log("[Dustcode] ServerManager: 📦 Process spawned with PID:", serverProcess.pid)
 
-      let resolved = false
       let output = ""
-      const stderrLines: string[] = []
+      // Copy the prefix so a short diagnostic never pins a larger incoming chunk.
+      let stderr: Buffer | null = Buffer.alloc(STARTUP_STDERR_LIMIT)
+      let used = 0
+      const capture = (chunk: Buffer) => {
+        if (stderr) used += chunk.copy(stderr, used)
+      }
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.lifetime.signal.removeEventListener("abort", abort)
+        serverProcess.stderr?.off("data", capture)
+        stderr = null
+        output = ""
+      }
+      const fail = (message: string, lines: string[] = []) => {
+        if (!stderr) return
+        const { userMessage, userDetails } = toErrorMessage(
+          message,
+          [...lines, stderr.toString("utf8", 0, used)],
+          cliPath,
+        )
+        cleanup()
+        reject(new ServerStartupError(userMessage, userDetails))
+      }
+      const abort = () => {
+        cleanup()
+        reject(this.lifetime.signal.reason)
+        ServerManager.stop(serverProcess)
+      }
+      this.lifetime.signal.addEventListener("abort", abort, { once: true })
+      const timer = setTimeout(() => {
+        console.error(`[Dustcode] ServerManager: ⏰ Server startup timeout (${STARTUP_TIMEOUT_SECONDS}s)`)
+        fail(t("server.startupTimeout", { seconds: STARTUP_TIMEOUT_SECONDS }))
+        ServerManager.stop(serverProcess)
+      }, STARTUP_TIMEOUT_SECONDS * 1000)
 
       serverProcess.stdout?.on("data", (data: Buffer) => {
         const chunk = data.toString()
         console.log("[Dustcode] ServerManager: 📥 CLI Server stdout:", chunk)
-
+        if (!stderr) return
         const state = scanServerPort(output, chunk, STARTUP_OUTPUT_LIMIT)
         output = state.output
         const port = state.port
-        if (port !== null && !resolved) {
-          resolved = true
+        if (port !== null) {
+          cleanup()
           console.log("[Dustcode] ServerManager: 🎯 Port detected:", port)
-          resolve({ port, password, process: serverProcess })
+          // Hand ownership to dispose() before waking any startup waiter.
+          this.instance = { port, password, process: serverProcess }
+          resolve(this.instance)
         }
       })
 
       serverProcess.stderr?.on("data", (data: Buffer) => {
         const errorOutput = data.toString()
         console.error("[Dustcode] ServerManager: ⚠️ CLI Server stderr:", errorOutput)
-        stderrLines.push(errorOutput)
       })
+      serverProcess.stderr?.on("data", capture)
 
       serverProcess.on("error", (err: NodeJS.ErrnoException) => {
         console.error("[Dustcode] ServerManager: ❌ Process error:", err)
-        if (!resolved) {
+        if (stderr) {
           const spawnErr = err as NodeJS.ErrnoException & { spawnargs?: string[] }
           const code = err.code || err.name || "UNKNOWN"
           const header = t("server.spawnFailed", { code })
@@ -213,8 +265,7 @@ export class ServerManager {
             ...(err.path ? [`Path: ${err.path}`] : []),
             ...(Array.isArray(spawnErr.spawnargs) ? [`Spawn args: ${JSON.stringify(spawnErr.spawnargs)}`] : []),
           ]
-          const { userMessage, userDetails } = toErrorMessage(header, [...lines, ...stderrLines], cliPath)
-          reject(new ServerStartupError(userMessage, userDetails))
+          fail(header, lines)
         }
       })
 
@@ -224,27 +275,13 @@ export class ServerManager {
           this.instance = null
           this.onExit?.(code, signal)
         }
-        if (!resolved) {
+        if (stderr) {
           const msg = signal
             ? t("server.processSignaled", { signal })
             : t("server.processExited", { code: code ?? "unknown" })
-          const { userMessage, userDetails } = toErrorMessage(msg, stderrLines, cliPath)
-          reject(new ServerStartupError(userMessage, userDetails))
+          fail(msg)
         }
       })
-
-      setTimeout(() => {
-        if (!resolved) {
-          console.error(`[Dustcode] ServerManager: ⏰ Server startup timeout (${STARTUP_TIMEOUT_SECONDS}s)`)
-          ServerManager.killProcess(serverProcess)
-          const { userMessage, userDetails } = toErrorMessage(
-            t("server.startupTimeout", { seconds: STARTUP_TIMEOUT_SECONDS }),
-            stderrLines,
-            cliPath,
-          )
-          reject(new ServerStartupError(userMessage, userDetails))
-        }
-      }, STARTUP_TIMEOUT_SECONDS * 1000)
     })
   }
 
@@ -262,7 +299,7 @@ export class ServerManager {
    * On Windows, process.kill() on the child handle is sufficient.
    */
   private static killProcess(proc: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): void {
-    if (proc.pid === undefined) {
+    if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) {
       return
     }
     try {
@@ -278,26 +315,27 @@ export class ServerManager {
   }
 
   dispose(): void {
-    if (!this.instance) {
-      return
-    }
-    const proc = this.instance.process
+    const proc = this.instance?.process
     this.instance = null
+    this.lifetime.abort(new Error("Server manager disposed"))
+    if (proc) ServerManager.stop(proc)
+  }
 
+  private static stop(proc: ChildProcess): void {
     console.log("[Dustcode] ServerManager: 🔴 Disposing — sending SIGTERM to process group, PID:", proc.pid)
     ServerManager.killProcess(proc, "SIGTERM")
 
     // SIGKILL fallback after 5s. Ensures the process tree dies even if SIGTERM is ignored
     // or Instance.disposeAll() hangs past the serve.ts shutdown timeout.
     const timer = setTimeout(() => {
-      if (proc.exitCode === null) {
+      if (proc.exitCode === null && proc.signalCode === null) {
         console.warn("[Dustcode] ServerManager: ⚠️ Process did not exit after SIGTERM, sending SIGKILL")
         ServerManager.killProcess(proc, "SIGKILL")
       }
     }, 5000)
     // unref so this timer doesn't prevent the extension host from exiting
     timer.unref()
-    proc.on("exit", () => clearTimeout(timer))
+    proc.once("exit", () => clearTimeout(timer))
   }
 }
 
@@ -393,10 +431,9 @@ export function toErrorMessage(
 } {
   let lines = stderrLines.flatMap((line) => line.split("\n"))
 
-  const errorLine = lines.map(stripAnsi).find((line) => /Error:\s+/.test(line))
-  const userMessage = errorLine
-    ? errorLine.match(/Error:\s+(.+)/)![1].trim()
-    : stripAnsi([...lines].reverse().find((line) => line.trim() !== "") ?? error).trim()
+  const message = lines.map((line) => stripAnsi(line).match(/Error:\s+(\S.*)/)?.[1]).find(Boolean)
+  const userMessage =
+    message?.trim() ?? stripAnsi([...lines].reverse().find((line) => line.trim() !== "") ?? error).trim()
 
   lines = [error, ...lines]
   if (cliPath && cliPath.trim() !== "") {

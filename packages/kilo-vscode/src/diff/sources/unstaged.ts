@@ -25,6 +25,7 @@ import {
   showBlobBytes,
   stamp,
   summarize,
+  textDetail,
   type FileEntry,
 } from "./git-status"
 
@@ -183,29 +184,11 @@ export function createUnstagedDiffSource(opts: UnstagedDiffSourceOptions = {}): 
       const before = !entry.tracked || entry.status === "added" ? "" : await showBlob(git, dir, INDEX_REF, file)
       const after = entry.status === "deleted" ? "" : await readDisk(dir, file)
       const result = entry.tracked
-        ? await git.execGit(["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-renames", "--", file], dir)
+        ? await git.execGit(["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-renames", "--", file], dir, {
+            limit: MAX_DETAIL_BYTES,
+          })
         : undefined
-      const patch = result?.code === 0 ? result.stdout : undefined
-      const summarized = before === "" && after === "" && entry.status === "modified"
-
-      // For untracked added files numstat doesn't return counts, so backfill
-      // from the disk content's line count.
-      const additions = !entry.tracked ? lineCount(after) : entry.additions
-      return {
-        file,
-        before,
-        after,
-        patch,
-        additions,
-        deletions: entry.deletions,
-        status: entry.status,
-        tracked: entry.tracked,
-        generatedLike: entry.generatedLike,
-        summarized,
-        // Match the summary stamp so cache invalidation is consistent across
-        // summarize → fetchFile transitions, including equal-count text edits.
-        stamp: entry.stamp ?? `${entry.status}:${additions}:${entry.deletions}`,
-      }
+      return textDetail(entry, before, after, result)
     },
 
     dispose(): void {
@@ -299,9 +282,4 @@ async function fileEntry(
     stamp: `added:untracked:${stat.size}:${stat.mtimeMs}`,
   }
   return (await applyGeneratedAttributes(git, dir, [entry])).at(0)
-}
-
-function lineCount(text: string): number {
-  if (!text) return 0
-  return text.endsWith("\n") ? text.split("\n").length - 1 : text.split("\n").length
 }

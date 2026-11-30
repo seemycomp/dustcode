@@ -10,6 +10,7 @@ import { useServer } from "../../context/server"
 import { useLanguage } from "../../context/language"
 import { useVSCode } from "../../context/vscode"
 import { useFeedback } from "../../context/feedback"
+import { useTranscriptSearch } from "../../context/transcript-search"
 import { AssistantMessage } from "./AssistantMessage"
 import { ErrorDisplay, type ErrorDisplayProps } from "./ErrorDisplay"
 import { VscodeUserMessage } from "./VscodeUserMessage"
@@ -67,6 +68,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
   const language = useLanguage()
   const vscode = useVSCode()
   const feedback = useFeedback()
+  const search = useTranscriptSearch()
   const i18n = useI18n()
 
   createEffect(() => session.hydrateParts([props.row.message.id]))
@@ -167,6 +169,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
                 <AssistantMessage
                   message={row().message as unknown as SDKAssistantMessage}
                   parts={row().parts as unknown as SDKPart[]}
+                  groupTools={row().process && !search.active()}
                   showAssistantCopyPartID={row().copy}
                   timing={row().timing}
                   highlight={props.highlight}

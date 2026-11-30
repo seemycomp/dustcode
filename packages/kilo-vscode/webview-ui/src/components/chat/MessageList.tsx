@@ -17,6 +17,7 @@ import {
   createSignal,
   on,
   onCleanup,
+  untrack,
 } from "solid-js"
 import { IconButton } from "@kilocode/kilo-ui/icon-button"
 import { Spinner } from "@kilocode/kilo-ui/spinner"
@@ -276,32 +277,6 @@ export const MessageList: Component<MessageListProps> = (props) => {
     search.setInvalid(search.active() && !!q && search.regex() && !pattern())
   })
 
-  // Sessions only load the most recent page (session.tsx's MESSAGE_PAGE_LIMIT)
-  // up front; matches() only ever sees currently-loaded rows(). Without this,
-  // an active search would silently miss everything in older, not-yet-loaded
-  // history — undermining the main "find something in a long session" use
-  // case, and a partial match count while some history remains unsearched
-  // could actively mislead a user into the wrong conclusion. While a query
-  // is active, keep requesting older pages until there aren't any more or
-  // the search is no longer active; each completed load feeds back into
-  // hasOlderMessages()/loadingOlderMessages(), both tracked here, so this
-  // effect naturally re-fires and continues the chain without an explicit
-  // loop. searchingHistory (surfaced to the widget) stays true for that
-  // whole stretch, so "No results"/a final count aren't shown until the
-  // entire session has actually been searched.
-  //
-  // Deliberately uncapped: an earlier revision capped this and offered an
-  // opt-in to search further, but a possibly-incomplete count is worse than
-  // the cost of loading a very long session's full history. Revisit with a
-  // cap (or a lazy/incremental search strategy) in a follow-up if this
-  // proves too slow/expensive in practice on very long sessions.
-  createEffect(() => {
-    const searching = search.active() && !!search.query() && session.hasOlderMessages()
-    search.setSearchingHistory(searching)
-    if (!searching || session.loadingOlderMessages()) return
-    session.loadOlderMessages()
-  })
-
   const matches = createMemo(() => {
     const p = pattern()
     if (!p) return []
@@ -353,26 +328,39 @@ export const MessageList: Component<MessageListProps> = (props) => {
     ),
   )
 
-  // Closing/switching to a different session leaves stale query/matches
-  // bound to a transcript that's no longer displayed if left untouched —
-  // reset the whole widget whenever the current session changes. `defer:
-  // true` skips the initial run so mounting doesn't immediately "reset" a
-  // session that was never open in this search widget.
-  createEffect(
-    on(
-      () => session.currentSessionID(),
-      () => {
-        search.setActive(false)
-        search.setQuery("")
-        search.setMatchCase(false)
-        search.setWholeWord(false)
-        search.setRegex(false)
-        search.setIndex(0)
-        search.setCount(0)
-      },
-      { defer: true },
-    ),
-  )
+  let sid = session.currentSessionID()
+  createEffect((attempt: { oldest?: string; retry: number } | undefined) => {
+    // Reset before considering a page request for the newly selected session.
+    if (sid !== session.currentSessionID()) {
+      sid = session.currentSessionID()
+      search.setActive(false)
+      search.setQuery("")
+      search.setMatchCase(false)
+      search.setWholeWord(false)
+      search.setRegex(false)
+      search.setIndex(0)
+      search.setCount(0)
+    }
+    if (!sid || !pattern() || !session.hasOlderMessages()) {
+      search.setHistory("idle")
+      return
+    }
+
+    // Compare the start of history at page boundaries. Appends at the live end
+    // and reconnects are neither evidence of progress nor requests to retry.
+    const oldest = untrack(() => session.messages().at(0)?.id)
+    const retry = search.retries()
+    if (session.loadingOlderMessages()) {
+      search.setHistory("loading")
+      return { oldest, retry }
+    }
+    if (attempt && attempt.oldest === oldest && attempt.retry === retry) {
+      search.setHistory("partial")
+      return attempt
+    }
+    search.setHistory(untrack(session.loadOlderMessages) ? "loading" : "partial")
+    return { oldest, retry }
+  })
 
   const activeKey = createMemo(() => {
     const m = matches()
@@ -820,6 +808,8 @@ export const MessageList: Component<MessageListProps> = (props) => {
   const maybeLoadOlder = () => {
     const el = scrollEl()
     if (!el || el.scrollTop > 600) return
+    // Search owns automatic paging; a layout or match jump must not retry a stalled page.
+    if (search.active() && search.query()) return
     session.loadOlderMessages()
   }
 

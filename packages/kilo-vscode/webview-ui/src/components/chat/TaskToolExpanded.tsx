@@ -245,7 +245,7 @@ const TaskToolRenderer: Component<ToolProps> = (props) => {
           <span data-slot="basic-tool-tool-subtitle">
             {description() ? title() : undefined}
             <Show when={childToolCount() > 0}>
-              {description() ? " " : ""}({childToolCount()})
+              {description() ? " " : ""}({childToolCount()}{session.hasOlderMessages(childSessionId()) ? "+" : ""})
             </Show>
           </span>
         </Show>

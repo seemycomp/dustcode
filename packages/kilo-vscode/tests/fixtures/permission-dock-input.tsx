@@ -25,10 +25,10 @@ const { ConfigContext } = await import("../../webview-ui/src/context/config")
 const { PermissionDock } = await import("../../webview-ui/src/components/chat/PermissionDock")
 
 const language = { t: (key: string) => key }
-const config = { config: () => ({ permission: {} }) }
+const config = { globalConfig: () => ({}), globalDraft: () => ({}) }
 Object.defineProperty(document, "hasFocus", { value: () => true })
 
-function mount(request: PermissionRequest) {
+function mount(request: PermissionRequest, queue = [request]) {
   const root = document.createElement("div")
   document.body.append(root)
   const session = { currentSessionID: () => request.sessionID }
@@ -37,7 +37,7 @@ function mount(request: PermissionRequest) {
       <SessionContext.Provider value={session as never}>
         <LanguageContext.Provider value={language as never}>
           <ConfigContext.Provider value={config as never}>
-            <PermissionDock request={request} responding={false} onDecide={() => {}} />
+            <PermissionDock request={request} queue={queue} responding={false} onDecide={() => {}} />
           </ConfigContext.Provider>
         </LanguageContext.Provider>
       </SessionContext.Provider>
@@ -58,8 +58,9 @@ const request: PermissionRequest = {
   always: ["*"],
   args: { mcpInput: { symbol: "foo", nested: { a: [1, 2] } } },
 }
-const shown = mount(request)
+const shown = mount(request, [request, { ...request, id: "p2", toolName: "read" }, { ...request, id: "p3" }])
 try {
+  assert.equal(shown.root.querySelector('[data-slot="permission-queue"]')?.textContent, "cagcode_find_symbol × 2, read × 1")
   const code = shown.root.querySelector('[data-slot="permission-input-code"]')
   assert(code, "Expected the pending input to be rendered")
   const json = code.textContent ?? ""
@@ -77,6 +78,7 @@ try {
 
 const hidden = mount({ ...request, args: { mcpInput: {} } })
 try {
+  assert.equal(hidden.root.querySelector('[data-slot="permission-queue"]'), null)
   assert.equal(hidden.root.querySelector('[data-slot="permission-input"]'), null)
 } finally {
   hidden.dispose()
@@ -90,6 +92,17 @@ try {
 } finally {
   other.dispose()
   other.root.remove()
+}
+
+for (const args of [{ disableAlways: true }, { skillShell: true }, { sandboxEscalation: true }]) {
+  const sensitive = mount({ ...request, toolName: "bash", args: { ...args, rules: ["git status"] } })
+  try {
+    assert(!sensitive.root.querySelector('[data-slot="permission-rules-section"]'))
+    assert(sensitive.root.querySelector('[data-slot="permission-actions"] button'))
+  } finally {
+    sensitive.dispose()
+    sensitive.root.remove()
+  }
 }
 
 await window.happyDOM.close()

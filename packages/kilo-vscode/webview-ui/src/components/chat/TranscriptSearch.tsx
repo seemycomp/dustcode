@@ -1,4 +1,5 @@
 import { Component, Show, onMount } from "solid-js"
+import { Button } from "@kilocode/kilo-ui/button"
 import { IconButton } from "@kilocode/kilo-ui/icon-button"
 import { Tooltip } from "@kilocode/kilo-ui/tooltip"
 import { useTranscriptSearch } from "../../context/transcript-search"
@@ -31,7 +32,8 @@ export const TranscriptSearch: Component = () => {
   }
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Enter") {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === "Enter" && e.target === inputRef) {
       e.preventDefault()
       if (e.shiftKey) prev()
       else next()
@@ -116,18 +118,32 @@ export const TranscriptSearch: Component = () => {
         <Show when={search.invalid()}>
           <span data-slot="transcript-search-error">{language.t("chat.search.invalidRegex")}</span>
         </Show>
-        <Show when={!search.invalid() && search.searchingHistory() && search.count() === 0}>
+        <Show when={search.history() === "loading" && search.count() === 0}>
           <span data-slot="transcript-search-empty">{language.t("chat.search.searchingHistory")}</span>
         </Show>
         <Show
-          when={!search.invalid() && !search.searchingHistory() && search.query().length > 0 && search.count() === 0}
+          when={!search.invalid() && search.history() === "idle" && search.query().length > 0 && search.count() === 0}
         >
           <span data-slot="transcript-search-empty">{language.t("chat.search.noResults")}</span>
         </Show>
         <Show when={!search.invalid() && search.count() > 0}>
           <span data-slot="transcript-search-counter">
             {search.index() + 1} / {search.count()}
+            {search.history() !== "idle" ? "+" : ""}
           </span>
+        </Show>
+        <Show when={search.history() === "partial"}>
+          <Show when={search.count() === 0}>
+            <span data-slot="transcript-search-empty">{language.t("session.goal.paused")}</span>
+          </Show>
+          <Button
+            variant="ghost"
+            size="small"
+            title={language.t("session.messages.loadEarlier")}
+            onClick={search.retry}
+          >
+            {language.t("common.retry")}
+          </Button>
         </Show>
         <div data-slot="transcript-search-nav">
           <Tooltip value={language.t("chat.search.previousMatch")} placement="bottom">

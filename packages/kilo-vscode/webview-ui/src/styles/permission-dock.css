@@ -42,10 +42,20 @@
   }
 
   [data-slot="permission-header-title"] {
+    min-width: 0;
     font-size: var(--kilo-font-size-13);
     display: flex;
     align-items: baseline;
     gap: 8px;
+  }
+
+  [data-slot="permission-queue"] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-weak, var(--vscode-descriptionForeground));
+    font-size: var(--kilo-font-size-11);
   }
 
   [data-slot="permission-header-subtitle"] {
@@ -425,6 +435,21 @@
     align-items: stretch;
     padding: 0 16px 8px;
     margin-top: 0;
+  }
+
+  [data-slot="permission-session-patterns"] {
+    display: flex;
+    flex-direction: column;
+    max-height: 30vh;
+    overflow: auto;
+  }
+
+  [data-slot="permission-session-pattern"] {
+    justify-content: flex-start;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
   }
 
   [data-slot="permission-actions"] {

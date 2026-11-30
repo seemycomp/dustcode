@@ -1,13 +1,11 @@
 /**
  * AssistantMessage component
- * Renders all parts of an assistant message as a flat list — no context grouping.
- * Unlike the upstream AssistantParts, this renders each read/glob/grep/list tool
- * individually for maximum verbosity in the VS Code sidebar context.
+ * Renders parts in transcript order, with optional tool disclosures inside work details.
  *
  * Active questions render inline via QuestionDock; permissions are in the bottom dock.
  */
 
-import { Component, For, Show, createEffect, createMemo, createSignal, type JSX } from "solid-js"
+import { Component, Show, createEffect, createMemo, createSignal, type JSX } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import {
   Part,
@@ -43,6 +41,7 @@ import { Tooltip } from "@kilocode/kilo-ui/tooltip"
 import { QuestionDock } from "./QuestionDock"
 import { SuggestBar } from "./SuggestBar"
 import { toolDefaultOpen } from "./tool-default-open"
+import { WorkParts } from "./WorkParts"
 import { toolErrorCause } from "../../utils/errorUtils"
 
 /** Extract plan path from a completed plan_exit tool part. */
@@ -153,6 +152,7 @@ function useRowMotion(props: {
 interface AssistantMessageProps {
   message: SDKAssistantMessage
   parts?: SDKPart[]
+  groupTools?: boolean
   showAssistantCopyPartID?: string | null
   /** Finish time and duration for the turn, shown inline in the assistant
    * action row once the turn settles. */
@@ -301,7 +301,7 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
   )
   return (
     <>
-      <For each={parts()}>
+      <WorkParts parts={parts()} grouped={props.groupTools} highlight={props.highlight}>
         {(part) => {
           // Upstream PART_MAPPING["tool"] returns null for todowrite/todoread,
           // so we detect them here and render via ToolRegistry directly.
@@ -512,7 +512,7 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
             </Show>
           )
         }}
-      </For>
+      </WorkParts>
     </>
   )
 }

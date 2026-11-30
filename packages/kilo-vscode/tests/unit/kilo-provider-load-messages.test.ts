@@ -276,7 +276,7 @@ type ProviderInternals = {
   sessionStatusMap: Map<string, string>
   owners: Map<string, { dir: string; project: string }>
   trackedSessionIds: Set<string>
-  syncedChildSessions: Set<string>
+  syncedChildSessions: Map<string, AbortController>
   removedSessionIds: Set<string>
   openSessionIds: Set<string>
   draftSessions: Map<string, { sid: string; dir: string; expires: number }>
@@ -963,7 +963,9 @@ describe("KiloProvider.handleAbort", () => {
 
   it("attempts every owner and stays busy when one abort fails", async () => {
     const error = spyOn(console, "error").mockImplementation(() => {})
-    const client = createClient({ abortFailures: ["/repo"] })
+    using notice = spyOn(vscode.window, "showErrorMessage").mockResolvedValue(undefined)
+    const failures = ["/repo"]
+    const client = createClient({ abortFailures: failures })
     const { provider, internal, sent } = makeProvider(client)
     internal.handleEvent(
       {
@@ -983,6 +985,10 @@ describe("KiloProvider.handleAbort", () => {
     expect(sent.at(-1)).toMatchObject({ type: "sessionStatus", sessionID: "s1", status: "busy" })
     expect(error).toHaveBeenCalledTimes(1)
     error.mockRestore()
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining("abort failed"))
+    failures.length = 0
+    await internal.handleAbort("s1")
+    expect(sent.at(-1)).toMatchObject({ type: "sessionStatus", sessionID: "s1", status: "idle" })
   })
 
   it("snapshots every session owner before provider disposal", async () => {
@@ -1276,6 +1282,30 @@ describe("KiloProvider session status reconciliation", () => {
     internal.releaseChildSession("child")
 
     expect(internal.owners.has("child")).toBe(false)
+  })
+
+  it("loads a bounded child history page with a cursor for earlier messages", async () => {
+    const gate = Promise.withResolvers<ReturnType<typeof mkResult>>()
+    const client = createClient({ sessionData: { ...mkSession(), id: "child" }, messagesDeferred: gate })
+    const { internal, sent } = makeProvider(client)
+    const sync = internal.handleSyncSession("child", "parent")
+    gate.resolve({ data: [], response: { headers: new Headers({ "X-Next-Cursor": "older" }) } })
+    await sync
+    expect(client.calls).toEqual([{ before: undefined, limit: 80 }])
+    expect(sent).toContainEqual(
+      expect.objectContaining({ type: "messagesLoaded", sessionID: "child", cursor: "older", hasMore: true }),
+    )
+  })
+
+  it("does not restore a released child from an outstanding history fetch", async () => {
+    const gate = Promise.withResolvers<ReturnType<typeof mkResult>>()
+    const client = createClient({ sessionData: { ...mkSession(), id: "child" }, messagesDeferred: gate })
+    const { internal, sent } = makeProvider(client)
+    const sync = internal.handleSyncSession("child", "parent")
+    internal.releaseChildSession("child")
+    gate.resolve(mkResult([]))
+    await sync
+    expect(sent.some((msg) => msg.type === "messagesLoaded" || msg.type === "sessionUpdated")).toBe(false)
   })
 })
 

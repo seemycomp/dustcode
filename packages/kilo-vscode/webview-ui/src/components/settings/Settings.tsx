@@ -31,6 +31,7 @@ import SettingsSearchResults from "./SettingsSearchResults"
 import { SETTINGS_TABS, type SettingsTab } from "./settings-search"
 import { useSettingsSearch } from "./useSettingsSearch"
 import { ProjectBranchDialog } from "../../../agent-manager/ProjectBranchDialog"
+import { isRunningStatus } from "../../../../src/session-status"
 
 const DisplayTab = lazy(() => import("./DisplayTab"))
 const ProvidersTab = lazy(() => import("./ProvidersTab"))
@@ -280,10 +281,10 @@ const Settings: Component<SettingsProps> = (props) => {
     () => Sandboxing.visible(features()) || (loading() && (active() === "sandboxing" || props.tab === "sandboxing")),
   )
 
-  const busyCount = () => Object.values(session.allStatusMap()).filter((s) => s.type === "busy").length
-
   const handleSave = () => {
-    const busy = busyCount()
+    const busy = isDirty("config")
+      ? Object.values(session.allStatusMap()).filter((s) => isRunningStatus(s.type)).length
+      : 0
     if (busy === 0) {
       saveConfig()
       return

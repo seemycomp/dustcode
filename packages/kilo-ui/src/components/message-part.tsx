@@ -36,7 +36,7 @@ import { useBoardNavigation } from "../context/board-navigation"
 import { checkFile } from "../file-link-validator"
 import { useFileComponent } from "../context/file"
 import { useDialog } from "../context/dialog"
-import { useClipboard } from "../context/clipboard"
+import { useClipboard, useCopyFeedback } from "../context/clipboard"
 import { type UiI18n, useI18n } from "../context/i18n"
 import { BasicTool, useToolApprovalLine } from "./basic-tool"
 import { BoardMessage, BoardParticipantStack, BoardRoute } from "./board-message"
@@ -2650,21 +2650,14 @@ ToolRegistry.register({
 
 function BashCopyButton(props: { value: () => string; label: string }) {
   const i18n = useI18n()
-  const [copied, setCopied] = createSignal(false)
-  const handler = async () => {
-    const text = props.value()
-    if (!text) return
-    await navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+  const { copied, copy } = useCopyFeedback()
   return (
     <Tooltip value={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copy")} placement="bottom" gutter={4}>
       <IconButton
         icon={copied() ? "check" : "copy"}
         size="small"
         variant="ghost"
-        onClick={handler}
+        onClick={() => copy(props.value())}
         aria-label={props.label}
       />
     </Tooltip>

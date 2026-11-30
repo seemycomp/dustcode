@@ -3987,6 +3987,10 @@ export class Permission extends HeyApiClient {
       reply: "once" | "always" | "reject"
       message?: string
       interactive?: boolean
+      sessionGrant?: {
+        sessionID: string
+        pattern: string
+      }
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4001,6 +4005,7 @@ export class Permission extends HeyApiClient {
             { in: "body", key: "reply" },
             { in: "body", key: "message" },
             { in: "body", key: "interactive" },
+            { in: "body", key: "sessionGrant" },
           ],
         },
       ],

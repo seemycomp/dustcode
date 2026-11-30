@@ -20,8 +20,8 @@ export function displaySkillCommand(command: string) {
 
 /**
  * Check which rules are already saved in the user's config and return
- * their initial toggle states (approved/denied). Rules not found in
- * the config are omitted (they default to "pending").
+ * the exact entries to display (approved/denied). These are not decisions
+ * for the pending request.
  */
 export function savedRuleStates(rules: string[], saved: PermissionRule | undefined): Record<number, RuleDecision> {
   const result: Record<number, RuleDecision> = {}

@@ -87,6 +87,6 @@ export async function abortSession(input: {
 }) {
   await input.client.session.abort(
     { sessionID: input.sessionID, directory: input.dir, scope: input.scope },
-    { throwOnError: true },
+    { throwOnError: true, signal: AbortSignal.timeout(10_000) },
   )
 }

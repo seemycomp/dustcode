@@ -21,6 +21,7 @@ import { serviceUse } from "@opencode-ai/core/effect/service-use"
 // kilocode_change start
 import { KiloSessionPromptQueue } from "@/kilocode/session/prompt-queue"
 import { KiloSessionMessageOrder } from "@/kilocode/session/message-order"
+import { KiloSessionCompaction } from "@/kilocode/session/compaction"
 import { KiloCompactionPayloadRecovery } from "@/kilocode/session/compaction-payload-recovery"
 import { KiloCompactionChunks } from "@/kilocode/session/compaction-chunks"
 import { SessionExport } from "@/kilocode/session-export"
@@ -742,14 +743,11 @@ const layer = Layer.effect(
         return "stop"
       }
       if (fallback === "continue") {
-        const summary = summaryText(
-          (yield* session.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)).find(
-            (item) => item.info.id === msg.id,
-          ) ?? {
-            info: msg,
-            parts: [],
-          },
-        )
+        const stored = yield* KiloSessionCompaction.summary(session, {
+          sessionID: input.sessionID,
+          messageID: msg.id,
+        }).pipe(Effect.provideService(Database.Service, database), Effect.orDie)
+        const summary = stored && summaryText(stored)
         if (flags.experimentalEventSystem) {
           if (summary)
             yield* events.publish(SessionEvent.Compaction.Ended, {

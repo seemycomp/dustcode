@@ -7,6 +7,7 @@ type Decision = {
   approvedAlways: string[]
   deniedAlways: string[]
   message?: string
+  sessionGrant?: { sessionID: string; pattern: string }
 }
 
 const ATTEMPTS = 3
@@ -67,6 +68,8 @@ export async function respondToPermission(
   const deadline = Date.now() + timeout
   const budget = () => Math.max(0, deadline - Date.now())
   const saved = input.approvedAlways.length > 0 || input.deniedAlways.length > 0
+  if (input.sessionGrant && (saved || input.reply !== "once"))
+    return { error: new Error("Session permission must be a standalone, non-persistent approval") }
   try {
     if (saved) {
       await send(
@@ -91,6 +94,7 @@ export async function respondToPermission(
             directory: input.directory,
             reply: input.reply,
             interactive: true,
+            ...(input.sessionGrant && { sessionGrant: input.sessionGrant }),
             ...(input.message ? { message: input.message } : {}),
           },
           { throwOnError: true, signal: AbortSignal.timeout(budget()) },

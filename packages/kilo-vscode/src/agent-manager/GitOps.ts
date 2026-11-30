@@ -43,6 +43,7 @@ interface ApplyPatchResult {
 }
 
 interface ExecOptions {
+  limit?: number
   env?: NodeJS.ProcessEnv
   stdin?: string
   timeout?: number
@@ -51,12 +52,14 @@ interface ExecOptions {
 }
 
 export interface ExecResult {
+  limited?: boolean
   code: number
   stdout: string
   stderr: string
 }
 
 export interface ExecBufferResult {
+  limited?: boolean
   code: number
   stdout: Buffer
   stderr: string
@@ -449,7 +452,9 @@ export class GitOps {
       const diff = await this.exec(
         ["diff", "--binary", "--full-index", "--find-renames", "--no-color", baseTree, tree],
         sourcePath,
+        { limit: 32 * 1024 * 1024 },
       )
+      if (diff.limited) throw new Error("Patch exceeds 32 MiB. Select fewer files to apply.")
       if (diff.code !== 0) {
         throw new Error(diff.stderr.trim() || "Failed to generate patch")
       }
@@ -666,25 +671,17 @@ export class GitOps {
    * suitable for callers that need to tolerate legitimate failures (e.g.
    * `merge-base` on an orphan branch, `ls-files --error-unmatch`).
    */
-  execGit(
-    args: string[],
-    cwd: string,
-    options?: { stdin?: string; signal?: AbortSignal; priority?: boolean; env?: NodeJS.ProcessEnv },
-  ): Promise<ExecResult> {
+  execGit(args: string[], cwd: string, options?: ExecOptions): Promise<ExecResult> {
     return this.exec(args, cwd, options)
   }
 
-  execGitBuffer(
-    args: string[],
-    cwd: string,
-    options?: { stdin?: string; signal?: AbortSignal; priority?: boolean },
-  ): Promise<ExecBufferResult> {
+  execGitBuffer(args: string[], cwd: string, options?: ExecOptions): Promise<ExecBufferResult> {
     return this.execBuffer(args, cwd, options)
   }
 
   private async exec(args: string[], cwd: string, options?: ExecOptions): Promise<ExecResult> {
     const result = await this.execBuffer(args, cwd, options)
-    return { code: result.code, stdout: result.stdout.toString("utf8"), stderr: result.stderr }
+    return { ...result, stdout: result.stdout.toString("utf8") }
   }
 
   private async execBuffer(args: string[], cwd: string, options?: ExecOptions): Promise<ExecBufferResult> {
@@ -742,6 +739,8 @@ export class GitOps {
       })
       const out: Buffer[] = []
       const err: Buffer[] = []
+      let bytes = 0
+      let limited = false
       let failure: string | undefined
       const abort = () => child.kill("SIGTERM")
       const timeout = options?.timeout
@@ -753,8 +752,19 @@ export class GitOps {
 
       this.controller.signal.addEventListener("abort", abort, { once: true })
       options?.signal?.addEventListener("abort", abort, { once: true })
-      child.stdout?.on("data", (chunk: Buffer) => out.push(chunk))
-      child.stderr?.on("data", (chunk: Buffer) => err.push(chunk))
+      const collect = (chunks: Buffer[], chunk: Buffer) => {
+        if (limited) return
+        bytes += chunk.length
+        if (options?.limit !== undefined && bytes > options.limit) {
+          limited = true
+          out.length = err.length = 0
+          child.kill("SIGTERM")
+          return
+        }
+        chunks.push(chunk)
+      }
+      child.stdout?.on("data", (chunk: Buffer) => collect(out, chunk))
+      child.stderr?.on("data", (chunk: Buffer) => collect(err, chunk))
 
       child.on("error", (error: NodeJS.ErrnoException) => {
         failure = error.code && !error.message.includes(error.code) ? `${error.code}: ${error.message}` : error.message
@@ -763,6 +773,15 @@ export class GitOps {
         if (timeout) clearTimeout(timeout)
         this.controller.signal.removeEventListener("abort", abort)
         options?.signal?.removeEventListener("abort", abort)
+        if (limited) {
+          resolve({
+            limited: true,
+            code: 1,
+            stdout: Buffer.alloc(0),
+            stderr: `Git output exceeded ${options?.limit} bytes`,
+          })
+          return
+        }
         resolve({
           code: code ?? 1,
           stdout: Buffer.concat(out),

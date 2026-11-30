@@ -362,19 +362,22 @@ async function unifiedPatch(
   anc: string,
   file: string,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<string | undefined> {
   const result = await git.execGit(
     ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-renames", anc, "--", file],
     dir,
-    { signal, priority: true },
+    { signal, priority: true, limit: MAX_DETAIL_BYTES },
   )
+  if (result.limited) return undefined
   if (result.code !== 0) throw new Error(`Could not create diff for ${file}`)
   return result.stdout
 }
 
 function linesOf(text: string): number {
   if (!text) return 0
-  return text.endsWith("\n") ? text.split("\n").length - 1 : text.split("\n").length
+  let count = text.endsWith("\n") ? 0 : 1
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) count++
+  return count
 }
 
 /**
@@ -410,7 +413,7 @@ async function materialize(
   const mime = imageMime(meta.file)
   if (meta.binary && !mime) return summarize(meta)
   const [beforeBytes, afterBytes] = await sizes(git, dir, anc, meta, signal)
-  if (signal?.aborted) throw new Error("Diff detail aborted")
+  check(signal)
   if (mime) {
     const image = await loadImage(
       meta.file,
@@ -419,7 +422,7 @@ async function materialize(
         : { bytes: beforeBytes, read: () => readBlob(git, dir, anc, meta.file, signal) },
       meta.status === "deleted" ? undefined : { bytes: afterBytes, read: () => readFile(dir, meta.file) },
     )
-    if (signal?.aborted) throw new Error("Diff detail aborted")
+    check(signal)
     return { ...summarize(meta), summarized: false, image }
   }
   // Cheap size probe before materializing content — protects the extension
@@ -436,8 +439,10 @@ async function materialize(
   }
 
   const [before, after, tracked] = await detailReads(git, dir, anc, meta, signal)
-  if (signal?.aborted) throw new Error("Diff detail aborted")
+  check(signal)
+  if (after === undefined) return summarize(meta)
   const patch = meta.tracked ? tracked : buildUntrackedPatch(meta.file, after)
+  if (patch === undefined) return summarize(meta)
   const additions = meta.status === "added" && meta.additions === 0 && !meta.tracked ? linesOf(after) : meta.additions
   return {
     file: meta.file,
@@ -457,19 +462,21 @@ async function materialize(
 /** Synthesize a unified-diff patch for an untracked (new) file. `git diff`
  *  only covers tracked paths, so we render the "everything added" patch
  *  ourselves. Format matches `git diff --no-index /dev/null <file>`. */
-function buildUntrackedPatch(file: string, content: string): string {
+function buildUntrackedPatch(file: string, content: string): string | undefined {
   if (!content) {
     return `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n`
   }
-  const lines = content.split("\n")
   const trailing = content.endsWith("\n")
-  const body = trailing ? lines.slice(0, -1) : lines
+  const count = linesOf(content)
   const header =
     `diff --git a/${file} b/${file}\n` +
     `new file mode 100644\n` +
     `--- /dev/null\n` +
     `+++ b/${file}\n` +
-    `@@ -0,0 +1,${body.length} @@\n`
-  const hunk = body.map((line) => `+${line}`).join("\n")
-  return header + hunk + (trailing ? "\n" : "\n\\ No newline at end of file\n")
+    `@@ -0,0 +1,${count} @@\n`
+  const suffix = trailing ? "" : "\n\\ No newline at end of file\n"
+  if (Buffer.byteLength(header) + Buffer.byteLength(content) + count + suffix.length > MAX_DETAIL_BYTES)
+    return undefined
+  const body = trailing ? content.slice(0, -1) : content
+  return header + "+" + body.replaceAll("\n", "\n+") + (trailing ? "\n" : suffix)
 }

@@ -10,6 +10,8 @@ export interface SearchMatch {
   partId?: string
 }
 
+type History = "idle" | "loading" | "partial"
+
 interface TranscriptSearchContextValue {
   query: Accessor<string>
   setQuery: (value: string) => void
@@ -45,12 +47,10 @@ interface TranscriptSearchContextValue {
    * indistinguishable from a plain "no matches". */
   invalid: Accessor<boolean>
   setInvalid: (value: boolean) => void
-  /** True while MessageList is auto-loading older message pages to search
-   * them too — the session only loads the most recent page by default, so
-   * without this the widget would report "No results"/a final count while
-   * older history hadn't been searched yet. */
-  searchingHistory: Accessor<boolean>
-  setSearchingHistory: (value: boolean) => void
+  history: Accessor<History>
+  setHistory: (value: History) => void
+  retries: Accessor<number>
+  retry: () => void
 }
 
 const TranscriptSearchContext = createContext<TranscriptSearchContextValue>()
@@ -70,7 +70,8 @@ export const TranscriptSearchProvider: ParentComponent = (props) => {
   const [count, setCount] = createSignal(0)
   const [jump, setJump] = createSignal(0)
   const [invalid, setInvalid] = createSignal(false)
-  const [searchingHistory, setSearchingHistory] = createSignal(false)
+  const [history, setHistory] = createSignal<History>("idle")
+  const [retries, setRetries] = createSignal(0)
 
   return (
     <TranscriptSearchContext.Provider
@@ -95,8 +96,10 @@ export const TranscriptSearchProvider: ParentComponent = (props) => {
         requestJump: () => setJump((n) => n + 1),
         invalid,
         setInvalid,
-        searchingHistory,
-        setSearchingHistory,
+        history,
+        setHistory,
+        retries,
+        retry: () => setRetries((n) => n + 1),
       }}
     >
       {props.children}

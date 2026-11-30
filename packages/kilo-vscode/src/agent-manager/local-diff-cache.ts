@@ -2,6 +2,7 @@ import { zeroID } from "@opencode-ai/core/kilocode/zero-id"
 import { imageMime } from "../diff/shared/image"
 import type { Batch, Meta } from "./local-diff-batch"
 import type { WorktreeDiffEntry } from "./types"
+import { Semaphore } from "./semaphore"
 
 type Value = WorktreeDiffEntry | null
 
@@ -36,7 +37,8 @@ const MAX_BATCH_FILES = 16
 
 export function createDiffCache(load: Loader) {
   const states = new Map<string, { anc: string; metas: Map<string, Meta> }>()
-  const generations = new Map<string, number>()
+  const summaries = new Map<string, symbol>()
+  const overflow = new Semaphore(1)
   const details = new Map<string, { value: WorktreeDiffEntry; bytes: number }>()
   const pending = new Map<string, { work: Promise<Value>; item?: Item }>()
   const queues = new Map<string, Map<string, Item>>()
@@ -167,7 +169,11 @@ export function createDiffCache(load: Loader) {
     if (value) return value
     const existing = pending.get(latest.id)
     if (existing && existing.item !== item) return existing.work
-    const result = await load.detail(item.dir, latest.state.anc, latest.meta)
+    // Files deferred by the batch byte budget must not all materialize at once.
+    const result = await overflow.run(() =>
+      item.calls.size ? load.detail(item.dir, latest.state.anc, latest.meta) : Promise.resolve(null),
+    )
+    if (!result) return null
     if (current(item)?.id !== latest.id) return null
     if (result.image?.before?.error === "unreadable" || result.image?.after?.error === "unreadable") return result
     remember(latest.id, result)
@@ -295,19 +301,19 @@ export function createDiffCache(load: Loader) {
   return {
     summary: async (dir: string, base: string): Promise<WorktreeDiffEntry[]> => {
       const id = zeroID(dir, base)
-      const generation = (generations.get(id) ?? 0) + 1
-      generations.set(id, generation)
-      const result = await load.summary(dir, base)
-      if (!result) {
-        if (generations.get(id) === generation) states.delete(id)
-        return []
-      }
-      if (generations.get(id) === generation) {
+      const token = Symbol()
+      summaries.set(id, token)
+      try {
+        const result = await load.summary(dir, base)
+        if (summaries.get(id) !== token) return result?.entries ?? []
         states.delete(id)
+        if (!result) return []
         states.set(id, { anc: result.anc, metas: new Map(result.metas.map((meta) => [meta.file, meta])) })
         if (states.size > 16) states.delete(states.keys().next().value!)
+        return result.entries
+      } finally {
+        if (summaries.get(id) === token) summaries.delete(id)
       }
-      return result.entries
     },
     file,
   }

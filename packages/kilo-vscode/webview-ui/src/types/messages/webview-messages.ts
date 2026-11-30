@@ -125,6 +125,7 @@ export interface PermissionResponseRequest {
   approvedAlways: string[]
   deniedAlways: string[]
   feedback?: string
+  sessionPattern?: string
 }
 
 export interface CreateSessionRequest {
@@ -576,6 +577,12 @@ export interface UpdateSettingRequest {
   value: unknown
 }
 
+export interface SaveSettingsRequest {
+  type: "saveSettings"
+  requestId: string
+  settings: { key: string; value: unknown }[]
+}
+
 export interface RequestTimelineSettingMessage {
   type: "requestTimelineSetting"
 }
@@ -679,6 +686,7 @@ export interface OpenSettingsTabRequest {
 
 export interface UpdateConfigMessage {
   type: "updateConfig"
+  requestId: string
   /** Global config patch written to ~/.local/share/dustcode/config/kilo.json. */
   config: Partial<Config>
   globalUnset?: string[][]
@@ -1927,6 +1935,7 @@ export type WebviewMessage =
   | RequestGitChangesContextMessage
   | ChatCompletionAcceptedMessage
   | UpdateSettingRequest
+  | SaveSettingsRequest
   | RequestTimelineSettingMessage
   | RequestAutoCleanupStateMessage
   | RunAutoCleanupNowMessage
