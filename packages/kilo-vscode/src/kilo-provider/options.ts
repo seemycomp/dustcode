@@ -1,5 +1,6 @@
 import type { ProjectRouteService } from "../agent-manager/project/route"
 import type { SettingsHandler } from "../agent-manager/project/settings"
+import type { ForkDraft } from "../../webview-ui/src/types/messages"
 
 export type AgentManagerSettingsHandler = SettingsHandler
 
@@ -81,6 +82,8 @@ export type KiloProviderOptions = {
   nativeSessionScope?: NativeSessionScope
   persistSession?: (id: string, directory: string) => Promise<void>
   openSessionInTab?: (sessionID: string) => Promise<void>
+  openDraftInTab?: (draft: ForkDraft) => void
+  initialDraft?: ForkDraft
   /** Project-aware settings used by the standalone Agent Manager settings tab. */
   agentManagerSettings?: AgentManagerSettingsHandler
   /** Dedicated Settings entry and its current route, including webview reloads. */

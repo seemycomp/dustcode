@@ -8,6 +8,7 @@ import { useSession } from "../../context/session"
 import { adjacentTabHint, isPendingTab } from "../../utils/local-tabs"
 import { useConfig } from "../../context/config"
 import { useTabScroll } from "../../utils/tab-scroll"
+import { useForkProgress } from "../../hooks/useForkProgress"
 import { focusPrompt, focusSelectedTab, focusTabElement, handleTabKey } from "../../utils/tab-navigation"
 import { setTabWidths } from "../../utils/tab-widths"
 import { label, running } from "../../utils/session-activity"
@@ -28,6 +29,7 @@ export const SessionTabStrip: Component<{ onMoveToWorktree?: (id: string) => voi
   const [announcement, setAnnouncement] = createSignal("")
   const [moving, setMoving] = createSignal(false)
   if (!tabs) return null
+  const forks = useForkProgress()
 
   onCleanup(
     vscode.onMessage((msg) => {
@@ -49,7 +51,8 @@ export const SessionTabStrip: Component<{ onMoveToWorktree?: (id: string) => voi
     !isPendingTab(id) && !working(id) && state(id) !== "waiting" && !session.isSubmitting(id)
   const fork = (id: string) => {
     if (!actionable(id)) return
-    vscode.postMessage({ type: "forkSession", sessionId: id })
+    const requestId = forks.start(id)
+    if (requestId) vscode.postMessage({ type: "forkSession", sessionId: id, requestId })
   }
   const move = (id: string) => {
     if (!actionable(id) || moving() || !props.onMoveToWorktree) return

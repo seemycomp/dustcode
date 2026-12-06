@@ -17533,6 +17533,20 @@
                       "pending": {
                         "type": "integer",
                         "minimum": 0
+                      },
+                      "next": {
+                        "type": "object",
+                        "properties": {
+                          "dueAt": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "description": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["dueAt", "description"],
+                        "additionalProperties": false
                       }
                     },
                     "required": ["sessionID", "pending"],
@@ -17554,7 +17568,7 @@
             }
           }
         },
-        "description": "List the sessions that hold scheduled wakeups in the routed directory, with each session's pending count.",
+        "description": "List the sessions with scheduled resumes in the routed directory, with the next resume and the pending one-shot wakeup count.",
         "summary": "List pending wakeups",
         "x-codeSamples": [
           {
@@ -35446,6 +35460,20 @@
                       "pending": {
                         "type": "integer",
                         "minimum": 0
+                      },
+                      "next": {
+                        "type": "object",
+                        "properties": {
+                          "dueAt": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "description": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["dueAt", "description"],
+                        "additionalProperties": false
                       }
                     },
                     "required": ["sessionID", "pending"],
@@ -49433,6 +49461,20 @@
               "pending": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "next": {
+                "type": "object",
+                "properties": {
+                  "dueAt": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                },
+                "required": ["dueAt", "description"],
+                "additionalProperties": false
               }
             },
             "required": ["sessionID", "pending"],
@@ -58591,6 +58633,20 @@
               "pending": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "next": {
+                "type": "object",
+                "properties": {
+                  "dueAt": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                },
+                "required": ["dueAt", "description"],
+                "additionalProperties": false
               }
             },
             "required": ["sessionID", "pending"],
@@ -61877,6 +61933,20 @@
               "pending": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "next": {
+                "type": "object",
+                "properties": {
+                  "dueAt": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                },
+                "required": ["dueAt", "description"],
+                "additionalProperties": false
               }
             },
             "required": ["sessionID", "pending"],

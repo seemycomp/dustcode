@@ -9276,7 +9276,7 @@ export class Kilocode extends HeyApiClient {
   /**
    * List pending wakeups
    *
-   * List the sessions that hold scheduled wakeups in the routed directory, with each session's pending count.
+   * List the sessions with scheduled resumes in the routed directory, with the next resume and the pending one-shot wakeup count.
    */
   public wakeups<ThrowOnError extends boolean = false>(
     parameters?: {

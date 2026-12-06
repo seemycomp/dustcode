@@ -12,6 +12,7 @@ import { useConfig } from "./context/config"
 import { LocalTabsProvider, useLocalTabs } from "./context/local-tabs"
 import { ProviderShell } from "./context/provider-shell"
 import { ChatView } from "./components/chat"
+import { useForkProgress } from "./hooks/useForkProgress"
 import { SidebarEmptyState } from "./components/chat/SidebarEmptyState"
 import { SidebarTopBar } from "./components/chat/SidebarTopBar"
 import { openSubagent } from "./components/chat/open-subagent"
@@ -362,11 +363,12 @@ const AppContent: Component = () => {
     })
   }
 
-  const handleForked = (message: { type?: string; sessionID?: string; forkedFromID?: string }) => {
-    if (message.type !== "sessionForked" || !message.sessionID) return
-    if (tabs && message.forkedFromID) tabs.openAfter(message.forkedFromID, message.sessionID)
-    if (tabs && !message.forkedFromID) tabs.open(message.sessionID)
-    if (!tabs) session.selectSession(message.sessionID)
+  const handleForked = (message: { type?: string; sessionID?: string; forkedFromID?: string; requestId?: string }) => {
+    const id = message.sessionID
+    if (message.type !== "sessionForked" || !id || tabs?.native) return
+    if (tabs && message.forkedFromID) tabs.openAfter(message.forkedFromID, id)
+    if (tabs && !message.forkedFromID) tabs.open(id)
+    if (!tabs) session.selectSession(id)
     setCurrentView("newTask")
   }
 
@@ -428,9 +430,13 @@ const AppContent: Component = () => {
     setCurrentView("newTask")
   }
 
-  const handleForkMessage = (sessionId: string, messageId: string) => {
-    vscode.postMessage({ type: "forkSession", sessionId, messageId })
+  const forks = useForkProgress()
+  const fork = (sessionId: string, point: { messageId: string } | { throughMessageId: string }) => {
+    const requestId = forks.start(sessionId)
+    if (requestId) vscode.postMessage({ type: "forkSession", sessionId, requestId, ...point })
   }
+  const handleForkMessage = (sessionId: string, messageId: string) => fork(sessionId, { messageId })
+  const forkResponse = (sessionId: string, throughMessageId: string) => fork(sessionId, { throughMessageId })
 
   const emptyState = () => (
     <SidebarEmptyState onSelectSession={handleSelectSession} onShowHistory={() => setCurrentView("history")} />
@@ -468,6 +474,7 @@ const AppContent: Component = () => {
               <ChatView
                 continueInWorktree
                 onForkMessage={session.status() === "idle" ? handleForkMessage : undefined}
+                onForkResponse={forkResponse}
                 promptBoxId="sidebar:fallback"
                 emptyState={emptyState}
               />
@@ -478,6 +485,7 @@ const AppContent: Component = () => {
                 onSelectSession={handleSelectSession}
                 onShowHistory={() => setCurrentView("history")}
                 onForkMessage={session.status() === "idle" ? handleForkMessage : undefined}
+                onForkResponse={forkResponse}
                 continueInWorktree
                 promptBoxId="sidebar:new-task"
                 emptyState={emptyState}

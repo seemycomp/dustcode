@@ -106,6 +106,218 @@ it("folds a long Read/Grep sequence while its final answer is still streaming", 
   }
 }, 120000)
 
+it("keeps Stop available after the main turn ends until this session's background agent finishes", async () => {
+  const { browser, server } = await createFixture()
+  try {
+    const page = await browser.newPage()
+    await page.goto(`${server.url}?working&composer`)
+    const prompt = page.locator(".prompt-input-container")
+    const send = prompt.getByRole("button", { name: "Send", exact: true })
+    const stop = prompt.getByRole("button", { name: "Stop running background agents" })
+    const update = (status: "running" | "completed") =>
+      page.evaluate((status) => {
+        window.dispatchEvent(
+          new CustomEvent("fixtureReply", {
+            detail: {
+              type: "backgroundJobsLoaded",
+              sessionID: "prompt-browser",
+              requestID: "test",
+              jobs: [
+                {
+                  id: "job",
+                  type: "task",
+                  title: "Worker",
+                  status,
+                  started_at: 1,
+                  metadata: { parentSessionId: "prompt-browser", sessionId: "worker", background: true },
+                },
+              ],
+            },
+          }),
+        )
+      }, status)
+
+    await check(prompt.getByRole("button", { name: "Stop", exact: true })).toBeVisible()
+    await update("running")
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixtureStatus", { detail: { type: "idle" } })))
+    await check(stop).toBeVisible()
+    await check(send).toHaveCount(0)
+    await stop.click()
+    await check(page.locator("body")).toHaveAttribute(
+      "data-control",
+      JSON.stringify({ type: "abort", sessionID: "worker", scope: "tree" }),
+    )
+    await update("completed")
+    await check(send).toBeVisible()
+    await check(stop).toHaveCount(0)
+  } finally {
+    await browser.close()
+    await server.stop(true)
+  }
+}, 120000)
+
+it("shows loading before active tools and aligns grouped tools when work is expanded", async () => {
+  const { browser, server } = await createFixture()
+  try {
+    for (const width of [320, 1440]) {
+      const reducedMotion = width === 320 ? "reduce" : "no-preference"
+      const page = await browser.newPage({ viewport: { width, height: 850 }, reducedMotion })
+      await page.goto(`${server.url}?working&tool-lane`)
+      const tools = page.locator('[data-part-type="tool"][data-part-id^="tool-lane-"]')
+      const indicator = '[data-slot="tool-loading"] [data-component="spinner"]'
+      await check(tools).toHaveCount(4)
+      await check(tools.filter({ has: page.locator(indicator) })).toHaveCount(2)
+      for (const status of ["pending", "running"]) {
+        const tool = page.locator(`[data-part-id^="tool-lane-"][data-tool-status="${status}"]`)
+        const spinner = tool.locator(indicator)
+        await check(spinner).toBeVisible()
+        const icon = (await spinner.boundingBox())!
+        const card = (await tool.locator('[data-component="tool-trigger"]').boundingBox())!
+        expect(icon.x + icon.width).toBeLessThanOrEqual(card.x)
+        const animation = await spinner
+          .locator("path")
+          .first()
+          .evaluate((path) => getComputedStyle(path).animationName)
+        if (reducedMotion === "reduce") expect(animation).toBe("none")
+        else expect(animation).toContain("pulse-opacity")
+      }
+
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixtureAnswer")))
+      const summary = page.getByRole("button", { name: /^Worked for/ })
+      await check(summary).toHaveAttribute("aria-expanded", "false")
+      await summary.click()
+      const group = page.getByRole("button", { name: "Shell × 2" })
+      await check(group).toBeVisible()
+      const lane = (await page.locator(".turn-work").boundingBox())!
+      const header = (await group.boundingBox())!
+      expect(Math.abs(header.x - lane.x)).toBeLessThanOrEqual(1)
+      expect(header.x + header.width).toBeLessThanOrEqual(lane.x + lane.width + 1)
+      await group.click()
+      await check(tools.nth(0)).toBeVisible()
+      const card = (await tools.nth(0).boundingBox())!
+      expect(Math.abs(card.x - lane.x)).toBeLessThanOrEqual(1)
+      await check(page.locator(indicator)).toHaveCount(0)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+      await page.close()
+    }
+  } finally {
+    await browser.close()
+    await server.stop(true)
+  }
+}, 120000)
+
+it("forks at a response or copies an unsent draft and keeps image removal separate from preview", async () => {
+  const { browser, server } = await createFixture()
+  try {
+    const page = await browser.newPage({ viewport: { width: 420, height: 850 } })
+    await page.goto(`${server.url}?working&fork-chat`)
+    const response = page
+      .locator('[data-slot="assistant-copy-wrapper"]')
+      .getByRole("button", { name: "Fork to new session" })
+    await response.click()
+    const body = page.locator("body")
+    const branch = JSON.parse((await body.getAttribute("data-fork"))!)
+    expect(branch).toMatchObject({ type: "forkSession", sessionId: "prompt-browser", throughMessageId: "assistant-30" })
+    const progress = page.getByText("Creating new session…", { exact: true })
+    await check(progress).toBeVisible()
+    await page.evaluate(
+      (requestId) =>
+        window.dispatchEvent(
+          new CustomEvent("fixtureReply", {
+            detail: {
+              type: "sessionForked",
+              sessionID: "forked-session",
+              forkedFromID: "prompt-browser",
+              requestId,
+            },
+          }),
+        ),
+      branch.requestId,
+    )
+    await check(body).toHaveAttribute("data-opened-fork", "forked-session")
+    await check(progress).toHaveCount(0)
+    const source = page.locator('[data-tab-id="prompt-browser"] [role="tab"]')
+    await source.click()
+
+    const input = page.locator("textarea.prompt-input")
+    const fork = page.getByRole("button", { name: "Fork prompt to new session" })
+    await check(fork).toBeDisabled()
+    await input.fill("Keep this draft")
+    await input.evaluate(async (el) => {
+      const blob = await new Promise<Blob>((resolve) =>
+        document.createElement("canvas").toBlob((blob) => resolve(blob!)),
+      )
+      const data = new DataTransfer()
+      data.items.add(new File([blob], "fork.png", { type: "image/png" }))
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }))
+    })
+    const image = page.locator(".image-attachment .message-image-thumbnail")
+    await check(image).toBeVisible()
+    const corner = (await fork.boundingBox())!
+    const composer = (await page.locator(".prompt-input-container").boundingBox())!
+    expect(corner.y - composer.y).toBeLessThan(12)
+    expect(composer.x + composer.width - corner.x - corner.width).toBeLessThan(12)
+
+    await fork.click()
+    await check(page.getByRole("tab", { name: "New Session" })).toHaveAttribute("aria-selected", "true")
+    await check(source).toBeVisible()
+    await check(page.locator('[data-slot="assistant-copy-wrapper"]')).toHaveCount(0)
+    expect(JSON.parse((await body.getAttribute("data-fork"))!).requestId).toBe(branch.requestId)
+    await check(input).toHaveValue("Keep this draft")
+    await check(image).toBeVisible()
+    await check(body).not.toHaveAttribute("data-sent", "true")
+
+    await image.click()
+    await check(page.getByRole("dialog", { name: "fork.png" })).toBeVisible()
+    await page.keyboard.press("Escape")
+    const remove = page.getByRole("button", { name: "Remove fork.png" })
+    await image.hover()
+    const thumbnail = (await image.boundingBox())!
+    const button = (await remove.boundingBox())!
+    expect(button.y).toBeGreaterThanOrEqual(thumbnail.y)
+    expect(button.x + button.width).toBeLessThanOrEqual(thumbnail.x + thumbnail.width)
+    await remove.click()
+    await check(image).toHaveCount(0)
+    await check(page.getByRole("dialog")).toHaveCount(0)
+    await source.click()
+    await check(input).toHaveValue("Keep this draft")
+    await check(image).toBeVisible()
+  } finally {
+    await browser.close()
+    await server.stop(true)
+  }
+}, 120000)
+
+it("sends only text and images to the new editor draft and clears fork progress on reply", async () => {
+  const { browser, server } = await createFixture()
+  try {
+    const page = await browser.newPage()
+    await page.goto(`${server.url}?working&fork-chat&fork-host`)
+    const input = page.locator("textarea.prompt-input")
+    await input.fill("Unsent draft")
+    const fork = page.getByRole("button", { name: "Fork prompt to new session" })
+    const progress = page.getByText("Creating new session…", { exact: true })
+    const reply = (detail: Record<string, unknown>) =>
+      page.evaluate((detail) => window.dispatchEvent(new CustomEvent("fixtureReply", { detail })), detail)
+    for (const type of ["error", "promptForked"]) {
+      await fork.click()
+      await check(fork).toHaveAttribute("aria-busy", "true")
+      await check(progress).toBeVisible()
+      const request = JSON.parse((await page.locator("body").getAttribute("data-prompt-fork"))!)
+      expect(request.type).toBe("openPromptFork")
+      expect(request.sessionId).toBeUndefined()
+      expect(request.draft).toEqual({ text: "Unsent draft", images: [] })
+      await reply({ type, requestId: request.requestId, message: "Cannot open a new tab" })
+      await check(fork).toBeEnabled()
+      await check(progress).toHaveCount(0)
+      await check(input).toHaveValue("Unsent draft")
+    }
+  } finally {
+    await browser.close()
+    await server.stop(true)
+  }
+}, 120000)
+
 it("shows small tool-error cause labels without guessing who cancelled the turn", async () => {
   const { browser, server } = await createFixture()
   try {

@@ -38,6 +38,8 @@ import { color as timelineColor } from "../../utils/timeline/colors"
 import type { Part as TimelinePart, QuestionRequest } from "../../types/messages"
 import type { TimelineHighlight } from "../../utils/timeline/highlight"
 import { Tooltip } from "@kilocode/kilo-ui/tooltip"
+import { IconButton } from "@kilocode/kilo-ui/icon-button"
+import { Spinner } from "@kilocode/kilo-ui/spinner"
 import { QuestionDock } from "./QuestionDock"
 import { SuggestBar } from "./SuggestBar"
 import { toolDefaultOpen } from "./tool-default-open"
@@ -104,8 +106,7 @@ function matchToolRequest<T extends { tool?: { callID: string; messageID: string
   return requests.find((r) => r.tool?.callID === tp.callID && r.tool?.messageID === tp.messageID)
 }
 
-/** A question tool part still executes until the backend returns its result. */
-function questionBusy(part: SDKPart): boolean {
+function toolBusy(part: SDKPart): boolean {
   if (part.type !== "tool") return false
   const status = (part as unknown as ToolPart).state?.status
   return status === "pending" || status === "running"
@@ -158,6 +159,7 @@ interface AssistantMessageProps {
    * action row once the turn settles. */
   timing?: TurnTiming
   feedback?: MessageFeedbackControls
+  onFork?: () => void
   /** Part behind the currently hovered/focused task-timeline bar, if any. */
   highlight?: () => TimelineHighlight | undefined
   readonly?: boolean
@@ -321,11 +323,11 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
               setHeldQuestion(request)
               return
             }
-            if (!questionBusy(part)) setHeldQuestion(undefined)
+            if (!toolBusy(part)) setHeldQuestion(undefined)
           })
           const activeQuestion = createMemo(() => {
             if (props.interactivePrompts === false) return undefined
-            return liveQuestion() ?? (questionBusy(part) ? heldQuestion() : undefined)
+            return liveQuestion() ?? (toolBusy(part) ? heldQuestion() : undefined)
           })
 
           // Active suggestion tool parts render the interactive SuggestBar inline
@@ -453,6 +455,11 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
                 onAnimationEnd={motion.end}
               >
                 <div ref={body} data-slot="tool-part-body">
+                  <Show when={toolBusy(part)}>
+                    <span data-slot="tool-loading" aria-hidden="true">
+                      <Spinner />
+                    </span>
+                  </Show>
                   <Show
                     when={activeQuestion()}
                     fallback={
@@ -476,6 +483,20 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
                                         reasoningDisplay={display.reasoningDisplay()}
                                         settled={settled()}
                                         feedback={props.feedback}
+                                        responseAction={
+                                          part.id === props.showAssistantCopyPartID && props.onFork && (
+                                            <Tooltip value={language.t("chat.response.fork")} placement="top" gutter={4}>
+                                              <IconButton
+                                                icon="fork"
+                                                size="normal"
+                                                variant="ghost"
+                                                aria-label={language.t("chat.response.fork")}
+                                                onMouseDown={(event) => event.preventDefault()}
+                                                onClick={() => props.onFork?.()}
+                                              />
+                                            </Tooltip>
+                                          )
+                                        }
                                         throughput={throughputEl()}
                                         turnMeta={turnMetaEl()}
                                         readonly={props.readonly}

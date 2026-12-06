@@ -62,10 +62,17 @@ type ModelRowProps = {
   canTest: boolean
 }
 
-export function ModelTable(props: ParentProps<{ label: string; t: Translator }>) {
+export function ModelTable(props: ParentProps<{ kind: "selected" | "fetched"; label: string; t: Translator }>) {
   return (
     <div class="custom-provider-table-scroll" tabIndex={0} role="region" aria-label={props.label}>
-      <table class="custom-provider-model-table" aria-label={props.label}>
+      <table class="custom-provider-model-table" data-kind={props.kind} aria-label={props.label}>
+        <colgroup>
+          <col />
+          <col />
+          <col />
+          <col />
+          <col />
+        </colgroup>
         <thead>
           <tr>
             <th scope="col">{props.t("provider.custom.models.id.label")}</th>
@@ -116,6 +123,7 @@ export function ModelRow(props: ModelRowProps) {
           label={props.t("provider.custom.models.id.label")}
           hideLabel
           placeholder={props.t("provider.custom.models.id.placeholder")}
+          title={props.m.id}
           value={props.m.id}
           onChange={props.onChangeId}
           validationState={props.errors.id ? "invalid" : undefined}
@@ -127,6 +135,7 @@ export function ModelRow(props: ModelRowProps) {
           label={props.t("provider.custom.models.name.label")}
           hideLabel
           placeholder={props.t("provider.custom.models.name.placeholder")}
+          title={props.m.name}
           value={props.m.name}
           onChange={props.onChangeName}
           validationState={props.errors.name ? "invalid" : undefined}
@@ -138,11 +147,9 @@ export function ModelRow(props: ModelRowProps) {
           {props.t("provider.custom.models.reasoning.label")}
         </Checkbox>
 
-        <Show when={props.m.reasoning && props.npm !== "@ai-sdk/anthropic"}>
+        <Show when={props.npm !== "@ai-sdk/anthropic"}>
           <div class="custom-provider-efforts">
-            <span>{props.t("prompt.thinking.tooltip")}</span>
-            <p>{props.t("provider.custom.models.efforts.description")}</p>
-            <Show when={!props.m.explicit && !props.m.variants.length && !props.m.preset}>
+            <Show when={props.m.reasoning && !props.m.explicit && !props.m.variants.length && !props.m.preset}>
               <Button type="button" size="small" variant="secondary" onClick={props.onApply}>
                 {props.t("provider.custom.models.efforts.apply")}
               </Button>
@@ -152,6 +159,7 @@ export function ModelRow(props: ModelRowProps) {
                 {(name) => (
                   <Checkbox
                     checked={efforts(props.m, props.npm).some((v) => v.name === name && v.raw?.disabled !== true)}
+                    disabled={!props.m.reasoning}
                     onChange={(checked) => props.onEffort(name, checked)}
                   >
                     {props.t(name === "xhigh" ? "prompt.thinking.extraHigh" : `prompt.thinking.${name}`)}
@@ -170,7 +178,7 @@ export function ModelRow(props: ModelRowProps) {
         </Show>
       </td>
       <td>
-        <Checkbox checked={props.m.supportsImages} onChange={props.onChangeSupportsImages}>
+        <Checkbox hideLabel checked={props.m.supportsImages} onChange={props.onChangeSupportsImages}>
           {props.t("provider.custom.models.modalities.image")}
         </Checkbox>
       </td>

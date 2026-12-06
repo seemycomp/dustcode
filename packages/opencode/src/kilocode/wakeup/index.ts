@@ -48,7 +48,7 @@ export namespace Wakeup {
   export interface Interface {
     readonly schedule: (input: Input) => Effect.Effect<Info, InvalidTime | PastTime | TooMany>
     readonly list: (input?: { sessionID?: SessionID }) => Effect.Effect<Info[]>
-    readonly pending: (directory: string) => Effect.Effect<{ sessionID: SessionID; pending: number }[]>
+    readonly pending: (directory: string) => Effect.Effect<(typeof WakeupEvent.PendingInfo.Type)[]>
     readonly scheduled: (directory?: string) => Effect.Effect<Map<SessionID, number>>
     readonly cancel: (id: ID, sessionID?: SessionID) => Effect.Effect<Info | undefined>
     readonly cancelSession: (sessionID: SessionID, options?: { notify?: boolean }) => Effect.Effect<number>
@@ -109,14 +109,39 @@ export namespace Wakeup {
       const readCron = (target: string[]) =>
         storage.read<CronInfo>(target).pipe(Effect.catch(() => Effect.succeed(undefined)))
 
-      // Tell clients how many wakeups a session still holds, so Keep Awake stays
-      // active while one is pending. Best effort: a publish failure must not
-      // fail the scheduling operation.
-      const announce = (sessionID: SessionID) =>
-        Effect.gen(function* () {
-          const count = yield* list({ sessionID }).pipe(Effect.map((items) => items.length))
-          yield* events.publish(WakeupEvent.Pending, { sessionID, pending: count })
-        }).pipe(Effect.catchCause((cause) => Effect.logWarning("wakeup notify failed", { sessionID, cause })))
+      // Bootstrap adopts before serving requests, so the armed entries are authoritative.
+      const snapshot = (dir: string, id?: SessionID) => {
+        const sessions = new Map<SessionID, typeof WakeupEvent.PendingInfo.Type>()
+        const record = (info: Info | CronInfo, once: boolean) => {
+          if (info.directory !== dir || (id !== undefined && info.sessionID !== id)) return
+          const prior = sessions.get(info.sessionID)
+          const next =
+            prior?.next && prior.next.dueAt <= info.dueAt
+              ? prior.next
+              : {
+                  dueAt: info.dueAt,
+                  description: (("reason" in info && info.reason?.trim()) || info.prompt.trim()).slice(0, 500),
+                }
+          sessions.set(info.sessionID, {
+            sessionID: info.sessionID,
+            pending: (prior?.pending ?? 0) + Number(once),
+            next,
+          })
+        }
+        for (const info of entries.values()) record(info, true)
+        for (const task of cronEntries.values()) record(task, false)
+        return sessions
+      }
+
+      const announce = (info: Info | CronInfo) =>
+        Effect.suspend(() =>
+          events.publish(
+            WakeupEvent.Pending,
+            snapshot(info.directory, info.sessionID).get(info.sessionID) ?? { sessionID: info.sessionID, pending: 0 },
+          ),
+        ).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("wakeup notify failed", { sessionID: info.sessionID, cause })),
+        )
 
       const lookup = Effect.fnUntraced(function* (id: ID) {
         const known = entries.get(id)
@@ -156,7 +181,7 @@ export namespace Wakeup {
             yield* storage.remove(key(info)).pipe(Effect.ignore)
             // Announce after persistence clears so a concurrent snapshot cannot
             // report the fired wakeup as still pending.
-            yield* announce(info.sessionID)
+            yield* announce(info)
             yield* fire
               .run(info, { inPlace })
               .pipe(Effect.catchCause((cause) => Effect.logError("wakeup fire failed", { id: info.id, cause })))
@@ -185,6 +210,7 @@ export namespace Wakeup {
             cronEntries.delete(task.id)
             cronTimers.delete(task.id)
             yield* storage.remove(cronKey(task)).pipe(Effect.ignore)
+            yield* announce(task)
             return undefined
           }
           const due = Math.min(base + schema.jitter(task.id), task.expiresAt)
@@ -192,6 +218,7 @@ export namespace Wakeup {
           cronEntries.set(updated.id, updated)
           yield* storage.write(cronKey(updated), updated).pipe(Effect.orDie)
           yield* armCron(updated)
+          yield* announce(updated)
           return updated
         })
 
@@ -265,16 +292,8 @@ export namespace Wakeup {
           .toSorted((a, b) => a.dueAt - b.dueAt || a.id.localeCompare(b.id))
       })
 
-      // Per-session pending counts for one directory, read from memory only.
-      // An instance bootstraps (and adopts) before its routes run, so `entries`
-      // is authoritative here and a per-request storage scan is unnecessary.
       const pending = Effect.fn("Wakeup.pending")(function* (directory: string) {
-        const counts = new Map<SessionID, number>()
-        for (const info of entries.values()) {
-          if (info.directory !== directory) continue
-          counts.set(info.sessionID, (counts.get(info.sessionID) ?? 0) + 1)
-        }
-        return Array.from(counts, ([sessionID, count]) => ({ sessionID, pending: count }))
+        return Array.from(snapshot(directory).values())
       })
 
       // Earliest future wakeup per session, read from memory only like
@@ -313,7 +332,7 @@ export namespace Wakeup {
               yield* storage.write(key(info), info).pipe(Effect.orDie)
               entries.set(info.id, info)
               yield* arm(info)
-              yield* announce(info.sessionID)
+              yield* announce(info)
               return info
             }),
           )
@@ -389,6 +408,7 @@ export namespace Wakeup {
               yield* storage.write(cronKey(task), task).pipe(Effect.orDie)
               cronEntries.set(task.id, task)
               yield* armCron(task)
+              yield* announce(task)
               return task
             }),
           )
@@ -463,7 +483,7 @@ export namespace Wakeup {
         }
         entries.delete(id)
         yield* storage.remove(key(info)).pipe(Effect.ignore)
-        yield* announce(info.sessionID)
+        yield* announce(info)
         if (notify) yield* notifyGoal(info.sessionID, info.id, info.directory, "wakeup")
         return info
       })
@@ -478,6 +498,7 @@ export namespace Wakeup {
         }
         cronEntries.delete(id)
         yield* storage.remove(cronKey(task)).pipe(Effect.ignore)
+        yield* announce(task)
         if (notify) yield* notifyGoal(task.sessionID, task.id, task.directory, "cron")
         return task
       })
@@ -518,8 +539,10 @@ export namespace Wakeup {
           // Adopt runs inside the directory's bootstrap, so it must resume in
           // place; `provide` would await the in-flight load and deadlock.
           if (info.dueAt <= Date.now()) yield* fireNow(info, true)
-          else yield* arm(info)
-          yield* announce(info.sessionID)
+          else {
+            yield* arm(info)
+            yield* announce(info)
+          }
         }
         const cronKeys = yield* storage.list(["cron"]).pipe(Effect.catch(() => Effect.succeed([] as string[][])))
         for (const target of cronKeys) {
@@ -534,7 +557,10 @@ export namespace Wakeup {
           }
           cronEntries.set(task.id, task)
           if (task.dueAt <= Date.now()) yield* fireCron(task, true)
-          else yield* armCron(task)
+          else {
+            yield* armCron(task)
+            yield* announce(task)
+          }
         }
       })
 

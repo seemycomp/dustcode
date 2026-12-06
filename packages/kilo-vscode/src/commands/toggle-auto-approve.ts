@@ -41,15 +41,17 @@ export function registerToggleAutoApprove(
   let hold = false
   let generation = 0
   const listeners = new Set<(active: boolean) => void>()
-  const pending = new Map<string, Promise<boolean>>()
+  const attempts = new WeakMap<KiloClient, Map<string, Promise<boolean>>>()
 
   const answer = (id: string, dir: string, snapshot: number, valid: () => boolean) => {
     if (connectionService.isPermissionResponseClaimed(id)) return Promise.resolve(false)
+    const client = tryGetClient(connectionService)
+    if (!client) return Promise.resolve(false)
+    const pending = attempts.get(client) ?? new Map<string, Promise<boolean>>()
+    attempts.set(client, pending)
     const key = JSON.stringify([dir, id, snapshot])
     const existing = pending.get(key)
     if (existing) return existing
-    const client = tryGetClient(connectionService)
-    if (!client) return Promise.resolve(false)
     const result = replyOnce(
       client,
       id,

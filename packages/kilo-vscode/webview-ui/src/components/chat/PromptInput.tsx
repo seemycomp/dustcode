@@ -59,6 +59,8 @@ import { PromptOverflow, type OverflowItem } from "./PromptOverflow"
 import { fold, reserve } from "./prompt-fold"
 import { useFileMention } from "../../hooks/useFileMention"
 import { usePasteCollapse } from "../../hooks/usePasteCollapse"
+import { useForkProgress } from "../../hooks/useForkProgress"
+import { Spinner } from "@kilocode/kilo-ui/spinner"
 import type { MentionResult, WorktreeReference } from "../../hooks/file-mention-utils"
 import { isMentionEntry } from "../../hooks/file-mention-utils"
 import { useTerminalContext } from "../../hooks/useTerminalContext"
@@ -97,6 +99,7 @@ import { sandboxMessages } from "./prompt-sandbox-messages"
 import type {
   ExtensionMessage,
   FileAttachment,
+  ForkDraft,
   Message,
   ModelSelection,
   Part,
@@ -177,7 +180,7 @@ function readTerminalContext(read: (() => string | undefined) | undefined): stri
   return read?.()
 }
 
-interface PromptInputProps {
+export interface PromptInputProps {
   inline?: {
     message: Message
     parts: Part[]
@@ -207,6 +210,7 @@ interface PromptInputProps {
   worktree?: boolean
   onUpdateBase?: () => void
   boxId?: string
+  onForkDraft?: (draft: ForkDraft, requestId: string) => void
   terminalContext?: () => string | undefined
   worktrees?: () => WorktreeReference[]
   pendingSessionID?: string
@@ -434,6 +438,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     contexts: contexts(),
     scroll: textareaRef?.scrollTop ?? scrollDrafts.get(draftKey()) ?? 0,
   })
+  const forks = useForkProgress()
 
   const [text, setText] = createSignal("")
   const [focused, setFocused] = createSignal(false)
@@ -914,6 +919,35 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     browsers().length > 0 ||
     contexts().length > 0 ||
     !!props.inline?.parts.some((part) => part.type === "file" && !part.mime.startsWith("image/"))
+  const forkVisible = () => !props.inline && !readonly() && !!(props.onForkDraft || tabs) && !session.cloudPreviewId()
+  const forking = () => forks.active().has("prompt")
+  const canFork = () =>
+    forkVisible() &&
+    !forking() &&
+    (text().trim().length > 0 || imageAttach.images().length > 0) &&
+    !imageAttach.pending() &&
+    !speech.active()
+  const forkPrompt = () => {
+    if (!canFork()) return
+    const draft = {
+      text: paste.plainText(text()),
+      images: imageAttach.images().map(({ dataUrl, mime, filename }) => ({ dataUrl, mime, filename })),
+    }
+    if (props.onForkDraft || tabs?.native) {
+      const requestId = forks.start("prompt")
+      if (!requestId) return
+      if (props.onForkDraft) props.onForkDraft(draft, requestId)
+      else vscode.postMessage({ type: "openPromptFork", requestId, draft })
+      return
+    }
+    batch(() => {
+      const id = tabs?.add()
+      if (!id) return
+      const images = draft.images.map((image) => ({ ...image, id: crypto.randomUUID() }))
+      saveDraft(scopeDraftKey(boxKey(), pendingDraftKey(id)), draft.text, [], images, undefined, [])
+    })
+    showToast({ title: language.t("chat.fork.draftOpened") })
+  }
   // Review, browser, and code context all need the composed message instead of
   // the server slash-command branch, which sends the raw args only.
   const hasStructuredInput = (data: unknown, browser: unknown) =>
@@ -928,21 +962,31 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       (!speech.active() && (goal.active() ? goal.ready(text()) : hasInput() || canContinue())))
   const canSendContinue = () => sendReady() && !speech.active() && canContinue()
   const sendLabel = () => {
-    if (props.blocked?.()) return language.t("prompt.action.send.blocked")
+    if (props.blocked?.()) return language.t("prompt.action.send.permission")
     if (speech.state() === "recording") return language.t("prompt.action.send.recording")
     if (goal.active()) return language.t("prompt.goal.start")
     if (canSendContinue()) return language.t("prompt.action.continue")
     return language.t("prompt.action.send")
   }
+  const agents = useRunningAgents()
+  const mainRunning = () => isBusy() || session.currentSession()?.goal?.active === true
   const showStop = () =>
     !props.inline &&
     !goal.active() &&
-    (isBusy() || session.currentSession()?.goal?.active) &&
-    !hasInput() &&
+    (mainRunning() || agents().length > 0) &&
+    (!hasInput() || !!props.blocked?.()) &&
     speech.state() !== "recording"
   // Stop only ends the main agent's turn. Say so while background agents run.
-  const agents = useRunningAgents()
-  const stopLabel = () => language.t(agents().length > 0 ? "prompt.action.stop.background" : "prompt.action.stop")
+  const stopLabel = () => {
+    const count = agents().length
+    if (!count) return language.t("prompt.action.stop")
+    if (mainRunning()) return language.t("prompt.action.stop.background")
+    return language.t("prompt.action.stop.agents")
+  }
+  const stop = () => {
+    if (mainRunning()) return session.abort()
+    for (const agent of agents()) vscode.postMessage({ type: "abort", sessionID: agent.id, scope: "tree" })
+  }
   const isAtEnd = () =>
     textareaRef ? atEnd(textareaRef.selectionStart, textareaRef.selectionEnd, textareaRef.value.length) : false
   const highlightMentions = () => {
@@ -2220,6 +2264,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       classList={{
         "prompt-input-container--dragging": imageAttach.dragging(),
         "prompt-input-container--mention-drop": promptMentionOver(),
+        "prompt-input-container--fork": forkVisible(),
       }}
       onDragOver={imageAttach.handleDragOver}
       onDragLeave={imageAttach.handleDragLeave}
@@ -2407,7 +2452,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         </div>
       </Show>
       <Show when={imageAttach.images().length > 0}>
-        <div class="image-attachments">
+        <div class="image-attachments prompt-image-attachments">
           <For each={imageAttach.images()}>
             {(img) => (
               <div class="image-attachment">
@@ -2418,7 +2463,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   size="small"
                   class="image-attachment-remove"
                   disabled={readonly()}
-                  onClick={() => {
+                  onClick={(event) => {
+                    event.stopPropagation()
                     if (!readonly()) imageAttach.remove(img.id)
                   }}
                   aria-label={language.t("chat.image.remove", { name: img.filename })}
@@ -2426,6 +2472,27 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               </div>
             )}
           </For>
+        </div>
+      </Show>
+      <Show when={forkVisible()}>
+        <div class="prompt-input-fork">
+          <Tooltip value={language.t("prompt.action.fork")} placement="top" openDelay={0}>
+            <IconButton
+              type="button"
+              icon="fork"
+              variant="ghost"
+              size="small"
+              aria-label={language.t("prompt.action.fork")}
+              aria-busy={forking()}
+              disabled={!canFork()}
+              onClick={forkPrompt}
+            />
+          </Tooltip>
+          <Show when={forking()}>
+            <span class="prompt-fork-spinner" aria-hidden="true">
+              <Spinner />
+            </span>
+          </Show>
         </div>
       </Show>
       <div class="prompt-input-wrapper">
@@ -2803,8 +2870,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   icon="stop"
                   variant="ghost"
                   size="small"
-                  onClick={() => session.abort()}
-                  aria-label={language.t("prompt.action.stop")}
+                  onClick={stop}
+                  aria-label={mainRunning() ? language.t("prompt.action.stop") : stopLabel()}
                 />
               </Tooltip>
             </Show>

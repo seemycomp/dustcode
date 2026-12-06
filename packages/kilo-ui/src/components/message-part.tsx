@@ -199,6 +199,7 @@ export interface MessagePartProps {
   animate?: boolean
   working?: boolean
   feedback?: MessageFeedbackControls
+  responseAction?: JSX.Element
   throughput?: JSX.Element
   /** Finish time and duration for the turn, rendered inline in the assistant
    * copy/feedback action row rather than on its own line. */
@@ -1142,6 +1143,7 @@ export function Part(props: MessagePartProps) {
         animate={props.animate}
         working={props.working}
         feedback={props.feedback}
+        responseAction={props.responseAction}
         throughput={props.throughput}
         turnMeta={props.turnMeta}
         readonly={props.readonly}
@@ -1869,6 +1871,7 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
                 />
               </Tooltip>
             </Show>
+            {props.responseAction}
             <Show when={props.throughput}>{(el) => <span data-slot="assistant-throughput-inline">{el()}</span>}</Show>
             <Show when={props.turnMeta}>
               {(el) => (

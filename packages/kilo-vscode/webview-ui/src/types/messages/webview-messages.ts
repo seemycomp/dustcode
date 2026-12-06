@@ -832,6 +832,8 @@ export interface ForkSessionRequest {
   type: "agentManager.forkSession"
   projectId?: string
   sessionId: string
+  throughMessageId?: string
+  requestId?: string
   worktreeId?: string
   messageId?: string
 }
@@ -840,6 +842,14 @@ export interface SidebarForkSessionRequest {
   type: "forkSession"
   sessionId: string
   messageId?: string
+  throughMessageId?: string
+  requestId?: string
+}
+
+export interface OpenPromptForkRequest {
+  type: "openPromptFork"
+  requestId: string
+  draft: import("./extension-messages").ForkDraft
 }
 
 // Stop and remove a Local or worktree session from Agent Manager
@@ -1980,6 +1990,7 @@ export type WebviewMessage =
   | AddSessionToWorktreeRequest
   | ForkSessionRequest
   | SidebarForkSessionRequest
+  | OpenPromptForkRequest
   | CloseSessionRequest
   | PersistSessionRequest
   | ForgetSessionRequest

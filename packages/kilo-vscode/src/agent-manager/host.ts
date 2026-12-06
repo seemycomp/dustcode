@@ -56,7 +56,7 @@ export interface SessionProvider {
   }): Promise<SessionPage>
   trackSession(id: string): void
   refreshSessions(): void
-  registerSession(session: Session): void
+  registerSession(session: Session, select?: boolean): void
   /** Recover any pending permission/question prompts for tracked sessions. */
   recoverPendingPrompts(): void
   /** Register a callback invoked when a plan follow-up session is adopted.
@@ -137,7 +137,10 @@ export interface Host {
   ): void
   /** Attach an already validated target through the extension's existing native panel factory. */
   openSessionInTab?(target: NativeSessionTarget): Promise<void>
-  openDraftInTab?(scope: import("../kilo-provider/options").NativeSessionScope): void
+  openDraftInTab?(
+    scope: import("../kilo-provider/options").NativeSessionScope,
+    draft?: import("../../webview-ui/src/types/messages").ForkDraft,
+  ): void
   setNativeSessionResolver?(
     resolve: (request: AgentManagerOpenSessionInTabRequest) => Promise<NativeSessionTarget>,
   ): void

@@ -4,8 +4,8 @@
  * The board belongs to the session, not to a run, so it outlives the
  * background agents that post on it. The dock shows its button next to the
  * agent stack while agents exist, and alone in the same place after they are
- * cleared or the view reloads. The button opens the latest posts. The full
- * board, with history and reset, opens in a dialog.
+ * cleared or the view reloads. The button opens the next scheduled resume and
+ * recent posts. The full board, with history and reset, opens in a dialog.
  */
 
 import {
@@ -33,9 +33,11 @@ import { useDialog } from "@kilocode/kilo-ui/context/dialog"
 import { useBoardNavigation } from "@kilocode/kilo-ui/context/board-navigation"
 import { useConfig } from "../../context/config"
 import { useLanguage } from "../../context/language"
+import { localeToBcp47 } from "../../context/language-utils"
 import { useSession } from "../../context/session"
+import { wakeups } from "../../context/session-wakeup"
 import { useVSCode } from "../../context/vscode"
-import type { SessionBoard, SessionBoardLoadedMessage } from "../../types/messages"
+import type { SessionBoard, SessionBoardLoadedMessage, SessionWakeupMessage } from "../../types/messages"
 import { useBackgroundAgents } from "./background-jobs"
 
 /** Posts shown in the dock panel. Older posts are in the full board. */
@@ -84,6 +86,10 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
   let epoch = 0
   const present = () => !!board()?.messages.length
   const scope = createMemo(() => JSON.stringify([session.currentSessionID(), props.projectId]))
+  const scheduled = createMemo(() => {
+    const id = session.currentSessionID()
+    return id && session.status() === "idle" && !session.submitting() ? wakeups()[id] : undefined
+  })
   const allowed = createMemo(() => {
     const current = session.currentSession()
     return (
@@ -139,8 +145,8 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
     expected.sessionID === message.sessionID &&
     (expected.projectId === undefined || expected.projectId === message.projectId)
 
-  // A one-post check notes the newest post. It fills the board only while the
-  // board is hidden, or when it finds the board empty.
+  // A one-post check notes the newest post. It only fills an empty board or
+  // clears a board whose posts were removed elsewhere.
   const probed = (message: SessionBoardLoadedMessage) => {
     const probe = peeking()
     if (!match(probe, message)) return false
@@ -207,7 +213,7 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
   createEffect(on([scope, allowed, vscode.active], check))
 
   createEffect(() => {
-    if (!allowed() || !present() || !vscode.active()) setOpen(false)
+    if (!allowed() || !vscode.active()) setOpen(false)
   })
 
   const mark = () => setSeen(latest())
@@ -217,7 +223,7 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
 
   const show = (content: () => JSX.Element, read = false) => {
     const current = scope()
-    const valid = () => current === scope() && allowed() && present() && vscode.active()
+    const valid = () => current === scope() && allowed() && (read || present()) && vscode.active()
     void dialog
       .show(
         () => {
@@ -247,7 +253,7 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
   const reset = () => {
     const current = board()
     const sessionID = session.currentSessionID()
-    if (!current || !sessionID || pending()) return
+    if (!current?.messages.length || !sessionID || pending()) return
     const target = { scope: scope(), sessionID, projectId: props.projectId, revision: current.revision }
     setError(undefined)
     show(() => {
@@ -360,7 +366,7 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
                   size="small"
                   variant="ghost"
                   aria-label={language.t("task.swarm.reset")}
-                  disabled={!!pending()}
+                  disabled={!!pending() || !present()}
                   onClick={reset}
                 />
               </Tooltip>
@@ -409,6 +415,10 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
               }
             }}
           >
+            <BoardSchedule state={scheduled()} />
+            <Show when={!pending() && !error() && !present()}>
+              <div data-slot="board-empty">{language.t("task.swarm.empty")}</div>
+            </Show>
             <div
               class="task-board-list"
               data-component="board-messages"
@@ -433,11 +443,15 @@ export function useSwarmBoard(props: { readonly?: boolean; projectId?: string })
   }
 
   return {
-    shown: () => allowed() && present(),
+    shown: allowed,
+    available: () => allowed() && vscode.active(),
+    scope,
+    scheduled,
     unread: () => !!latest() && latest() !== seen(),
     messages: () => board()?.messages ?? [],
     running,
     busy: () => !!pending(),
+    error,
     load: () => request(),
     mark,
     view,
@@ -465,6 +479,32 @@ const BoardRunning: Component<{ count: number }> = (props) => {
   )
 }
 
+const BoardSchedule: Component<{ state?: Pick<SessionWakeupMessage, "next"> }> = (props) => {
+  const language = useLanguage()
+  const format = createMemo(
+    () => new Intl.DateTimeFormat(localeToBcp47(language.locale()), { dateStyle: "medium", timeStyle: "short" }),
+  )
+  return (
+    <Show when={props.state}>
+      <div data-slot="board-scheduled" role="status">
+        <Icon name="clock" size="small" />
+        <div>
+          <Show when={props.state?.next} fallback={language.t("session.activity.scheduled")}>
+            {(next) => (
+              <>
+                <div>{next().description || language.t("session.activity.scheduled")}</div>
+                <time dateTime={new Date(next().dueAt).toISOString()}>
+                  {language.t("task.swarm.scheduledAt", { time: format().format(next().dueAt) })}
+                </time>
+              </>
+            )}
+          </Show>
+        </div>
+      </div>
+    </Show>
+  )
+}
+
 /** The dock button: the latest posts in a small panel, with a way to the full board. */
 export const SwarmBoardButton: Component<{ state: SwarmBoardState; rule?: boolean; active: boolean }> = (props) => {
   const language = useLanguage()
@@ -473,8 +513,9 @@ export const SwarmBoardButton: Component<{ state: SwarmBoardState; rule?: boolea
   let list: HTMLDivElement | undefined
 
   createEffect(() => {
-    if (!props.state.shown()) setOpen(false)
+    if (!props.state.available()) setOpen(false)
   })
+  createEffect(on(props.state.scope, () => setOpen(false), { defer: true }))
   // The panel is a portal, so it would outlive the dock state that hides this
   // button. Close it when that state stops being the active one.
   createEffect(() => {
@@ -554,7 +595,7 @@ export const SwarmBoardButton: Component<{ state: SwarmBoardState; rule?: boolea
                   variant="ghost"
                   size="small"
                   aria-label={language.t("task.swarm.reset")}
-                  disabled={props.state.busy()}
+                  disabled={props.state.busy() || !recent().length}
                   onClick={clear}
                 />
               </Tooltip>
@@ -569,6 +610,19 @@ export const SwarmBoardButton: Component<{ state: SwarmBoardState; rule?: boolea
               </Tooltip>
             </span>
           </div>
+          <BoardSchedule state={props.state.scheduled()} />
+          <Show when={props.state.error()}>
+            {(message) => (
+              <div data-slot="board-empty" role="alert">
+                {message()}
+              </div>
+            )}
+          </Show>
+          <Show when={!recent().length && !props.state.error()}>
+            <div data-slot="board-empty" role="status">
+              {language.t(props.state.busy() ? "task.swarm.loading" : "task.swarm.empty")}
+            </div>
+          </Show>
           <div data-slot="board-panel-list" data-component="board-messages" ref={list}>
             <For each={recent()}>{(message) => <BoardMessage {...message} onSessionClick={agent} />}</For>
           </div>

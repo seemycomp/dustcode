@@ -484,6 +484,7 @@ export async function activate(context: vscode.ExtensionContext) {
     initial: { sessionID?: string; restore: boolean; context?: string; unavailable?: boolean } = { restore: false },
     directory?: string,
     scope?: NativeSessionScope,
+    initialDraft?: import("../webview-ui/src/types/messages").ForkDraft,
   ) => {
     const tabProvider = new KiloProvider(context.extensionUri, connectionService, context, {
       tabTitle: panelTitleHandler(panel),
@@ -496,6 +497,19 @@ export async function activate(context: vscode.ExtensionContext) {
       projectQualifier: scope ? () => ({ projectId: scope.projectId }) : undefined,
       nativeSessionContext: (id, dir) => contexts.save(id, dir, scope),
       openSessionInTab: (id) => openSessionInTab(tabProvider, id),
+      openDraftInTab: (draft) => {
+        scope?.validate()
+        openKiloInNewTab(context, tabPanels, (panel) =>
+          attach(
+            panel,
+            { restore: false, context: scope && contexts.save("", scope.directory, scope) },
+            scope?.directory,
+            scope,
+            draft,
+          ),
+        )
+      },
+      initialDraft,
       onFocused: () => {
         focus.gained("tab")
         chat = tabProvider
@@ -530,10 +544,16 @@ export async function activate(context: vscode.ExtensionContext) {
     return tabProvider
   }
 
-  agentManagerHost.setOpenDraftInTab((scope) => {
+  agentManagerHost.setOpenDraftInTab((scope, draft) => {
     scope.validate()
     openKiloInNewTab(context, tabPanels, (panel) =>
-      attach(panel, { restore: false, context: contexts.save("", scope.directory, scope) }, scope.directory, scope),
+      attach(
+        panel,
+        { restore: false, context: contexts.save("", scope.directory, scope) },
+        scope.directory,
+        scope,
+        draft,
+      ),
     )
   })
 
@@ -588,8 +608,7 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     const info = await source.getSessionInfo(id)
     if (!info) {
-      void vscode.window.showErrorMessage("This conversation is unavailable. Choose another conversation or try again.")
-      return
+      throw new Error("This conversation is unavailable. Choose another conversation or try again.")
     }
     const session = { id: info.id, directory: source.getSessionDirectories().get(id) ?? info.directory }
     await openNativeSessionTab({

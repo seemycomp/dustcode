@@ -588,6 +588,7 @@ body.vscode-high-contrast-light .chat-view {
 /* Treat every chat host as a readable document. User messages, assistant
    prose, tool calls, diffs, and the composer all share one centered lane. */
 .turn-work,
+.chat-view .turn-tool-group,
 .chat-view .vscode-session-turn-user,
 .chat-view .vscode-session-turn-diffs,
 .chat-view .error-card,
@@ -595,6 +596,24 @@ body.vscode-high-contrast-light .chat-view {
   width: 100%;
   max-width: var(--chat-readable-width);
   margin-inline: auto;
+}
+
+[data-slot="tool-part-body"]:has(> [data-slot="tool-loading"]) {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 6px;
+}
+
+[data-slot="tool-loading"] {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  color: var(--text-weak);
+}
+
+[data-slot="tool-loading"] > [data-component="spinner"] {
+  width: 14px;
+  height: 14px;
 }
 
 /* Lights up the part behind a hovered/focused task-timeline bar, using the

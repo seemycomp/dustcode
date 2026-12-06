@@ -620,7 +620,8 @@ describe("KiloProvider pending session refresh", () => {
 
   it("keeps a wakeup scheduled while a complete seed is in flight", async () => {
     const client = createClient()
-    const pending = deferred<{ data: Array<{ sessionID: string; pending: number }> }>()
+    const next = { dueAt: 2, description: "New schedule" }
+    const pending = deferred<{ data: Array<{ sessionID: string; pending: number; next?: typeof next }> }>()
     client.kilocode.wakeups = () => pending.promise
     const connection = createConnection(client)
     await connection.connect()
@@ -631,12 +632,11 @@ describe("KiloProvider pending session refresh", () => {
     internal.webview = { postMessage: async (message: unknown) => void sent.push(message) }
 
     const seeding = internal.seedSessionWakeups()
-    internal.handleEvent({ type: "session.wakeup", properties: { sessionID: "live", pending: 1 } })
-    pending.resolve({ data: [] })
+    internal.handleEvent({ type: "session.wakeup", properties: { sessionID: "live", pending: 0, next } })
+    pending.resolve({ data: [{ sessionID: "live", pending: 1, next: { dueAt: 1, description: "Old schedule" } }] })
     await seeding
 
-    expect(sent).not.toContainEqual({ type: "sessionWakeup", sessionID: "live", pending: 0 })
-    expect(sent).toContainEqual({ type: "sessionWakeup", sessionID: "live", pending: 1 })
+    expect(sent).toEqual([{ type: "sessionWakeup", sessionID: "live", pending: 0, next }])
     expect(internal.wakeupSessions.has("live")).toBe(true)
   })
 })

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test"
-import { createNativeChat } from "../../webview-ui/agent-manager/native-chat"
+import { chatForks, createNativeChat } from "../../webview-ui/agent-manager/native-chat"
 import type { WebviewMessage } from "../../webview-ui/src/types/messages"
 
 it("opens independent scoped Local and worktree drafts without creating backend sessions", () => {
@@ -29,7 +29,6 @@ it("separates explicit qualified activation from inspection and correlated creat
   chat.activate({ projectId: "a", kind: "local" })
   chat.activate({ projectId: "b", kind: "worktree", worktreeId: "w" })
   chat.added("a", "w", "background")
-  chat.forked("a", "source", "background")
   chat.setup("a", "w", "background", "ready")
   expect(sent).toEqual([])
   chat.activate({ projectId: "a", kind: "session", sessionId: "same" })
@@ -45,14 +44,30 @@ it("separates explicit qualified activation from inspection and correlated creat
   chat.added("b", "other", "wrong", request)
   chat.added("b", "w", "created", request)
   chat.added("b", "w", "duplicate", request)
-  chat.fork("a", "source")
-  chat.forked("b", "source", "wrong")
-  chat.forked("a", "other", "wrong")
-  chat.forked("a", "source", "fork")
-  chat.forked("a", "source", "duplicate")
+  expect(sent).toEqual([{ type: "agentManager.openSessionInTab", projectId: "b", sessionId: "created" }])
+})
+
+it("keeps a worktree prompt draft separate from an Agent Manager conversation fork", () => {
+  const sent: WebviewMessage[] = []
+  const forks = chatForks(
+    (message) => sent.push(message),
+    () => "branch",
+    () => "project",
+    () => "tree",
+  )
+  const draft = { text: "Unsent", images: [] }
+  forks.prompt(draft, "draft")
+  forks.response("source", "response")
   expect(sent).toEqual([
-    { type: "agentManager.openSessionInTab", projectId: "b", sessionId: "created" },
-    { type: "agentManager.openSessionInTab", projectId: "a", sessionId: "fork" },
+    { type: "agentManager.openDraftInTab", projectId: "project", worktreeId: "tree", requestId: "draft", draft },
+    {
+      type: "agentManager.forkSession",
+      projectId: "project",
+      worktreeId: "tree",
+      sessionId: "source",
+      requestId: "branch",
+      throughMessageId: "response",
+    },
   ])
 })
 

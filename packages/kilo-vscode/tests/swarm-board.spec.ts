@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
-import type { SessionBoard, WebviewMessage } from "../webview-ui/src/types/messages"
+import type { SessionBoard, SessionWakeupMessage, WebviewMessage } from "../webview-ui/src/types/messages"
 
 type Request = Extract<WebviewMessage, { type: "requestSessionBoard" | "resetSessionBoard" }>
 const board: SessionBoard = {
@@ -75,15 +75,14 @@ async function setup(page: Page, initial = board) {
   }
   const peek = await current(1)
   expect(peek).toMatchObject({ type: "requestSessionBoard", limit: 1 })
-  await expect(toggle).toHaveCount(0)
+  await expect(toggle).toBeVisible()
   await result(page, peek, { ...initial, messages: initial.messages.slice(-1), hasMore: initial.messages.length > 1 })
-  if (initial.messages.length) await expect(toggle).toBeVisible()
   return { calls, toggle, open, current, peek }
 }
 
-test("hides empty boards and discovers the first async message without polling idle sessions", async ({ page }) => {
+test("shows the Board button before the first async message without polling idle sessions", async ({ page }) => {
   const scene = await setup(page, empty)
-  await expect(scene.toggle).toHaveCount(0)
+  await expect(scene.toggle).toBeVisible()
   await expect(page.locator(".task-board")).toHaveCount(0)
   await expect(page.getByText("No board messages.", { exact: true })).toHaveCount(0)
   await jobs(page)
@@ -96,6 +95,30 @@ test("hides empty boards and discovers the first async message without polling i
   await expect(page.locator(".task-board")).toHaveCount(0)
   await jobs(page, "running")
   expect(scene.calls).toHaveLength(2)
+})
+
+test("shows the next scheduled resume on an empty board and updates it live", async ({ page }) => {
+  const scene = await setup(page, empty)
+  const wakeup = (sessionID: string, next?: SessionWakeupMessage["next"]) =>
+    page.evaluate((message) => window.postMessage(message, "*"), { type: "sessionWakeup", sessionID, pending: 0, next })
+  const dueAt = Date.UTC(2026, 11, 4, 14, 30)
+  await scene.toggle.click()
+  await expect(page.getByText("Loading board...")).toBeVisible()
+  await result(page, await scene.current(2), empty)
+  await expect(page.getByText("No board messages.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Reset board", exact: true })).toBeDisabled()
+  const status = page.locator('[data-slot="board-panel"] [data-slot="board-scheduled"]')
+  await wakeup("other-session", { dueAt, description: "Unrelated check" })
+  await wakeup(board.ownerSessionID, { dueAt, description: "Check the deploy" })
+  await expect(status).toContainText("Check the deploy")
+  await expect(status.locator("time")).toHaveAttribute("datetime", new Date(dueAt).toISOString())
+  await wakeup(board.ownerSessionID, { dueAt: dueAt + 60_000, description: "Check CI again" })
+  await expect(status).toContainText("Check CI again")
+  await expect(status.locator("time")).toHaveAttribute("datetime", new Date(dueAt + 60_000).toISOString())
+  await wakeup(board.ownerSessionID)
+  await expect(status).toHaveCount(0)
+  await expect(page.getByText("No board messages.")).toBeVisible()
+  await expect(scene.toggle).toBeVisible()
 })
 
 test("uses a distinct icon and fills short histories without manual paging", async ({ page }) => {
@@ -213,7 +236,7 @@ for (const width of [420, 200]) {
   })
 }
 
-test("keeps useful errors private and removes the popup when refresh finds an empty board", async ({ page }) => {
+test("keeps useful errors private and shows the empty state after refreshing", async ({ page }) => {
   const scene = await setup(page)
   await scene.open()
   await result(page, await scene.current(2))
@@ -225,8 +248,9 @@ test("keeps useful errors private and removes the popup when refresh finds an em
   await expect(page.locator('.task-board-list [data-slot="board-message"]')).toHaveCount(2)
   await page.getByRole("button", { name: "Refresh", exact: true }).click()
   await result(page, await scene.current(4), empty)
-  await expect(scene.toggle).toHaveCount(0)
-  await expect(page.locator(".task-board")).toHaveCount(0)
+  await expect(page.locator(".task-board").getByText("No board messages.")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(scene.toggle).toBeVisible()
 })
 
 test("shows a failed reset and requires refresh before another confirmation", async ({ page }) => {
@@ -253,7 +277,7 @@ test("shows a failed reset and requires refresh before another confirmation", as
   await expect(scene.toggle).toBeVisible()
 })
 
-test("reset stays confirmed and removes the button instead of opening an empty board", async ({ page }) => {
+test("reset stays confirmed and leaves Board available when empty", async ({ page }) => {
   const scene = await setup(page)
   await scene.open()
   const first = await scene.current(2)
@@ -282,7 +306,8 @@ test("reset stays confirmed and removes the button instead of opening an empty b
   expect(scene.calls).toHaveLength(4)
   await result(page, pending, empty)
   await result(page, first)
-  await expect(scene.toggle).toHaveCount(0)
+  await expect(scene.toggle).toBeVisible()
+  await expect(page.getByText("No board messages.")).toBeVisible()
   await expect(page.locator(".task-board")).toHaveCount(0)
 })
 
@@ -291,12 +316,12 @@ test("rejects stale scopes and never shows board controls for child or read-only
   await scene.toggle.click()
   const old = await scene.current(2)
   await change(page, { projectId: "project-b" })
-  await expect(scene.toggle).toHaveCount(0)
+  await expect(page.locator('[data-slot="board-panel"]')).toHaveCount(0)
   const current = await scene.current(3)
   expect(current).toMatchObject({ projectId: "project-b", limit: 1 })
   await result(page, old)
   await result(page, { ...current, projectId: "project-a" })
-  await expect(scene.toggle).toHaveCount(0)
+  await expect(scene.toggle).not.toHaveAttribute("data-unread", "")
   await result(page, current)
   await expect(scene.toggle).toBeVisible()
   await scene.open()
@@ -306,7 +331,7 @@ test("rejects stale scopes and never shows board controls for child or read-only
   await scene.current(5)
   await expect(page.getByRole("dialog")).toHaveCount(0)
   await result(page, current)
-  await expect(scene.toggle).toHaveCount(0)
+  await expect(scene.toggle).toBeVisible()
   await change(page, { readonly: true })
   await expect(scene.toggle).toHaveCount(0)
   await change(page, { readonly: false, parentID: board.ownerSessionID })

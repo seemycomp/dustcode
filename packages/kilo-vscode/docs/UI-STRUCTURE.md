@@ -102,7 +102,7 @@ App / AgentManagerApp
 | Interaction | Owner and behavior |
 |---|---|
 | Token | `PromptInput` renders `.prompt-usage-popover`; `ChatView` supplies `ContextUsagePanel` and controlled open state. Portaled overlay, not an in-flow panel above the editor. |
-| Board | `ChatView` owns `useSwarmBoard`; supplies `SwarmBoardButton` through `PromptInput.leadingAction`. Icon sits immediately before Compact in `.prompt-session-controls`. Nonempty eligible main-session board only; scope/read-only/child guards remain in `SwarmBoard`. |
+| Board | `ChatView` owns `useSwarmBoard`; supplies `SwarmBoardButton` through `PromptInput.leadingAction`. Icon sits immediately before Compact in `.prompt-session-controls` and stays visible on eligible main sessions even without posts. Scope/read-only/child guards remain in `SwarmBoard`. |
 | Compact | `PromptInput` opens `.compact-session-popover` with Yes/No. Only Yes calls `session.compact()`. Recheck eligibility and close on session change/ineligibility. Keyboard command uses the same confirmation. |
 | Narrow toolbar | `prompt-fold.ts` budgets widths; `PromptOverflow` holds folded actions. Board/Compact occupy a pinned control group. Preserve the width reservation when adding actions. |
 | Model picker | Compact opening expands the active model's preferred group, favoring Favorites. Search-clear must restore a visible selection; provider recovery must not override user navigation or reopen deliberately collapsed groups. Keep closed-popup catalog work disabled. |

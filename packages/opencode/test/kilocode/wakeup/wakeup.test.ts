@@ -159,13 +159,21 @@ describe("Wakeup", () => {
       const dir = (yield* TestDir).dir
       const sessionID = session()
 
-      const info = yield* wake.schedule({ sessionID, directory: dir, prompt: "check the build", delay: "1m" })
+      const info = yield* wake.schedule({
+        sessionID,
+        directory: dir,
+        prompt: "check the build",
+        reason: "Wait for the build to finish",
+        delay: "1m",
+      })
       const list = yield* wake.list({ sessionID })
 
       expect(list.map((item) => item.id)).toEqual([info.id])
       expect(list[0]?.prompt).toBe("check the build")
       expect(list[0]?.dueAt).toBeGreaterThan(info.created)
-      expect(wakeEvents(recorder.events)).toEqual([{ sessionID, pending: 1 }])
+      expect(wakeEvents(recorder.events)).toEqual([
+        { sessionID, pending: 1, next: { description: "Wait for the build to finish", dueAt: info.dueAt } },
+      ])
     }),
   )
 
@@ -183,7 +191,7 @@ describe("Wakeup", () => {
       expect(yield* wake.list({ sessionID })).toEqual([])
       expect(yield* wake.cancel(info.id)).toBeUndefined()
       expect(wakeEvents(recorder.events)).toEqual([
-        { sessionID, pending: 1 },
+        { sessionID, pending: 1, next: { description: "later", dueAt: info.dueAt } },
         { sessionID, pending: 0 },
       ])
     }),
@@ -198,16 +206,18 @@ describe("Wakeup", () => {
       const b = session()
       const c = session()
 
-      yield* wake.schedule({ sessionID: a, directory: dir, prompt: "one", delay: "1m" })
+      const first = yield* wake.schedule({ sessionID: a, directory: dir, prompt: "one", delay: "1m" })
       yield* wake.schedule({ sessionID: a, directory: dir, prompt: "two", delay: "2m" })
-      yield* wake.schedule({ sessionID: b, directory: dir, prompt: "three", delay: "3m" })
-      yield* wake.schedule({ sessionID: c, directory: other, prompt: "four", delay: "4m" })
+      const third = yield* wake.schedule({ sessionID: b, directory: dir, prompt: "three", delay: "3m" })
+      const fourth = yield* wake.schedule({ sessionID: c, directory: other, prompt: "four", delay: "4m" })
 
       expect(yield* wake.pending(dir)).toEqual([
-        { sessionID: a, pending: 2 },
-        { sessionID: b, pending: 1 },
+        { sessionID: a, pending: 2, next: { description: "one", dueAt: first.dueAt } },
+        { sessionID: b, pending: 1, next: { description: "three", dueAt: third.dueAt } },
       ])
-      expect(yield* wake.pending(other)).toEqual([{ sessionID: c, pending: 1 }])
+      expect(yield* wake.pending(other)).toEqual([
+        { sessionID: c, pending: 1, next: { description: "four", dueAt: fourth.dueAt } },
+      ])
     }),
   )
 

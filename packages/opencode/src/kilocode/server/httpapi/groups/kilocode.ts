@@ -528,7 +528,7 @@ export const KilocodeApi = HttpApi.make("kilocode")
             identifier: "kilocode.wakeups",
             summary: "List pending wakeups",
             description:
-              "List the sessions that hold scheduled wakeups in the routed directory, with each session's pending count.",
+              "List the sessions with scheduled resumes in the routed directory, with the next resume and the pending one-shot wakeup count.",
           }),
         ),
         HttpApiEndpoint.get("retentionStatus", KilocodePaths.retentionStatus, {

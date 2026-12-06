@@ -82,6 +82,7 @@ function ctx(opts: {
     currentSessionId: undefined,
     trackedSessionIds: new Set(opts.tracked),
     sessionDirectories: opts.dirs ?? new Map(),
+    shown: new Map(),
     extraDirectories: () => opts.extra ?? [],
     postMessage: (msg) => messages.push(msg),
     getWorkspaceDirectory: () => opts.workspace ?? "/workspace",
@@ -375,6 +376,26 @@ describe("handlePermissionResponse", () => {
     expect(permDirs.has("p1")).toBe(true)
     expect(messages).toEqual([{ type: "permissionError", permissionID: "p1" }])
   })
+
+  it.each([true, false])("reconciles a lost Allow once response without assuming it succeeded (%s)", async (gone) => {
+    const dir = "/workspace/.kilo/worktrees/feature"
+    const { fake, messages, queries } = ctx({
+      tracked: ["s1"],
+      errors: { reply: new DOMException("Timed out", "TimeoutError") },
+      permsPerDir: { [dir]: gone ? [] : [pending("p1", "s1")] },
+    })
+    const log = spyOn(console, "error").mockImplementation(() => {})
+    fake.recordPermissionDirectory("p1", dir, "s1")
+
+    try {
+      await handlePermissionResponse(fake, "p1", "s1", "once", [], [])
+    } finally {
+      log.mockRestore()
+    }
+
+    expect(queries).toContain(dir)
+    expect(messages).toEqual([{ type: "permissionError", permissionID: "p1", ...(gone && { stale: true }) }])
+  })
 })
 
 describe("replyOnce", () => {
@@ -478,7 +499,7 @@ describe("recoverablePermissions", () => {
 
 describe("fetchAndSendPendingPermissions", () => {
   it.each([undefined, "other"])("does not auto-reply without a matching recorded session (%j)", async (sid) => {
-    const { fake, permDirs, replies } = ctx({ tracked: ["s1"] })
+    const { fake, permDirs, replies, messages } = ctx({ tracked: ["s1"] })
     if (sid) fake.recordPermissionDirectory("p1", "/workspace", sid)
     else permDirs.set("p1", "/workspace")
     await sendPermissionRequest(
@@ -487,6 +508,65 @@ describe("fetchAndSendPendingPermissions", () => {
       "/workspace",
     )
     expect(replies).toEqual([])
+    expect(messages).toEqual([])
+  })
+
+  it("clears a shown card after a successful scan even when the reply event already removed its route", async () => {
+    const { fake, messages } = ctx({ tracked: ["s1"], workspace: "/other" })
+    fake.recordPermissionDirectory("p1", "/workspace", "s1")
+    await sendPermissionRequest(fake, pending("p1", "s1"), "/workspace")
+    fake.clearPermissionDirectory("p1")
+
+    await fetchAndSendPendingPermissions(fake)
+
+    expect(messages.at(-1)).toEqual({ type: "permissionError", permissionID: "p1", stale: true })
+    expect(fake.shown?.has("p1")).toBe(false)
+  })
+
+  it("does not clear a shown card when its directory could not be scanned", async () => {
+    const { fake, messages } = ctx({
+      tracked: ["s1"],
+      errors: { list: { "/workspace": new Error("unavailable") } },
+    })
+    fake.recordPermissionDirectory("p1", "/workspace", "s1")
+    await sendPermissionRequest(fake, pending("p1", "s1"), "/workspace")
+
+    await fetchAndSendPendingPermissions(fake)
+
+    expect(messages).toHaveLength(1)
+    expect(fake.shown?.has("p1")).toBe(true)
+  })
+
+  it("dismisses a previously shown permission when recovery auto-approves it without an SSE reply", async () => {
+    const { fake, messages, replies } = ctx({ tracked: ["s1"], permsPerDir: { "/workspace": [pending("p1", "s1")] } })
+    fake.recordPermissionDirectory("p1", "/workspace", "s1")
+    await sendPermissionRequest(fake, pending("p1", "s1"), "/workspace")
+    fake.autoApprove = (perm, dir) => replyOnce(fake.client!, perm.id, dir)
+
+    await fetchAndSendPendingPermissions(fake)
+
+    expect(replies).toEqual([{ requestID: "p1", directory: "/workspace", reply: "once" }])
+    expect(messages.at(-1)).toEqual({
+      type: "permissionResolved",
+      permissionID: "p1",
+      sessionID: "s1",
+      response: "once",
+    })
+  })
+
+  it("ignores a pending list returned by a superseded backend", async () => {
+    const { fake, sdk, messages, permDirs } = ctx({ tracked: ["s1"] })
+    const snapshot = Promise.withResolvers<Awaited<ReturnType<typeof sdk.permission.list>>>()
+    spyOn(sdk.permission, "list").mockImplementationOnce(() => snapshot.promise)
+    let active = true
+    const recovery = fetchAndSendPendingPermissions({ ...fake, current: () => active })
+    active = false
+    snapshot.resolve({ data: [pending("p1", "s1")] })
+
+    await recovery
+
+    expect(permDirs.has("p1")).toBe(false)
+    expect(messages).toEqual([])
   })
 
   it.each(["live", "recovery"])(

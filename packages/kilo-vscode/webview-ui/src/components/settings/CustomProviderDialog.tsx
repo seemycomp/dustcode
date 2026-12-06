@@ -593,6 +593,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
   return (
     <Dialog
       size="x-large"
+      class="custom-provider-dialog"
       title={
         <IconButton
           tabIndex={-1}
@@ -807,20 +808,8 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
                   }}
                 >
                   {/* Header with count + toggle */}
-                  <div
-                    style={{
-                      display: "flex",
-                      "justify-content": "space-between",
-                      "align-items": "center",
-                    }}
-                  >
-                    <span
-                      style={{
-                        "font-size": "var(--kilo-font-size-12)",
-                        "font-weight": "500",
-                        color: "var(--text-weak-base)",
-                      }}
-                    >
+                  <div class="custom-provider-model-toolbar">
+                    <span>
                       <Show
                         when={debouncedSearch()}
                         fallback={language.t("provider.custom.models.fetch.found", {
@@ -833,7 +822,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
                         })}
                       </Show>
                     </span>
-                    <div style={{ display: "flex", gap: "8px" }}>
+                    <div class="custom-provider-model-actions">
                       <Button type="button" size="small" variant="ghost" onClick={selectAll}>
                         {language.t("provider.custom.models.fetch.selectAll")}
                       </Button>
@@ -854,19 +843,20 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
                     />
                   </Show>
 
-                  <ModelTable label={language.t("provider.custom.models.fetched")} t={language.t}>
+                  <ModelTable kind="fetched" label={language.t("provider.custom.models.fetched")} t={language.t}>
                     <For each={filtered()}>
                       {(m) => (
                         <tr>
-                          <td>{m.id}</td>
+                          <td>
+                            <Checkbox checked={selected().has(m.id)} onChange={() => toggleModel(m.id)}>
+                              {m.id}
+                            </Checkbox>
+                          </td>
                           <td>{m.name}</td>
                           <td>{language.t("provider.custom.models.unreported")}</td>
                           <td>{language.t("provider.custom.models.unreported")}</td>
                           <td>
                             <div class="custom-provider-model-actions">
-                              <Checkbox checked={selected().has(m.id)} onChange={() => toggleModel(m.id)}>
-                                {m.id}
-                              </Checkbox>
                               <ProbeActions t={language.t} onTest={(image) => test(m.id, image)} />
                             </div>
                           </td>
@@ -898,7 +888,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
                 </Button>
               </div>
             </div>
-            <ModelTable label={language.t("provider.custom.models.selected")} t={language.t}>
+            <ModelTable kind="selected" label={language.t("provider.custom.models.selected")} t={language.t}>
               <For each={form.models}>
                 {(m, i) => (
                   <ModelRow

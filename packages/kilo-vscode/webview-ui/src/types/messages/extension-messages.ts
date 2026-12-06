@@ -212,6 +212,7 @@ export interface SessionWakeupMessage {
   type: "sessionWakeup"
   sessionID: string
   pending: number
+  next?: { dueAt: number; description: string }
 }
 
 export interface SessionTurnClosedMessage {
@@ -263,9 +264,15 @@ export interface SessionCreatedMessage {
 
 export interface SessionForkedMessage {
   type: "sessionForked"
+  requestId?: string
   projectId?: string
   sessionID: string
   forkedFromID: string
+}
+
+export interface PromptForkedMessage {
+  type: "promptForked"
+  requestId: string
 }
 
 export interface SessionUpdatedMessage {
@@ -395,6 +402,11 @@ export interface RestoredImage {
   dataUrl: string
   mime: string
   filename?: string
+}
+
+export interface ForkDraft {
+  text: string
+  images: RestoredImage[]
 }
 
 export interface SetChatBoxMessage {
@@ -991,6 +1003,7 @@ export interface AgentManagerSessionAddedMessage {
 // Agent Manager session forked from an existing session
 export interface AgentManagerSessionForkedMessage {
   type: "agentManager.sessionForked"
+  requestId?: string
   projectId?: string
   sessionId: string
   forkedFromId: string
@@ -1920,6 +1933,7 @@ export type ExtensionMessage =
   | TodoUpdatedMessage
   | SessionCreatedMessage
   | SessionForkedMessage
+  | PromptForkedMessage
   | SessionUpdatedMessage
   | SessionDeletedMessage
   | MessageRemovedMessage

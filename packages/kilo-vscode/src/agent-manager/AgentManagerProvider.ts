@@ -46,7 +46,7 @@ import { RunController } from "./run/controller"
 import { handleRunMessage } from "./run/message"
 import { handleTabLayoutMessage } from "./tab-layout"
 import { createRunController, createScriptTerminalRuntime, clearScriptTerminals } from "./script-terminal-runtime"
-import { forkSession } from "./fork-session"
+import { forkRequest, openFork } from "./fork-session"
 import { AgentManagerVisiblePresence } from "./am-visible-presence"
 import { continueInWorktree } from "./continue-in-worktree"
 import { WorktreeDiffController } from "./worktree-diff-controller"
@@ -531,6 +531,7 @@ export class AgentManagerProvider implements Disposable {
       this.log(`dropping ${m.type}: message targets an unknown project`)
       if (m.type === "agentManager.addSessionToWorktree")
         return rejectAddition(this.lifecycleHost, m, "The project is unavailable.")
+      if (m.type === "agentManager.forkSession") this.postForkError(m, "The project is unavailable.")
       return null
     }
     return this.projectScope.run(ctx, () => this.dispatchMessage(m, msg, ctx))
@@ -547,6 +548,7 @@ export class AgentManagerProvider implements Disposable {
         this.log(`dropping ${m.type}: project ${ctx.id} not ready (current=${result.current}, ok=${result.ok})`)
         if (m.type === "agentManager.addSessionToWorktree")
           return rejectAddition(this.lifecycleHost, { ...m, projectId: ctx.id }, "The project is not ready.")
+        if (m.type === "agentManager.forkSession") this.postForkError(m, "The project is not ready.")
         return null
       }
     }
@@ -623,7 +625,7 @@ export class AgentManagerProvider implements Disposable {
     if (m.type === "agentManager.promoteSession") return this.onPromoteSession(m.sessionId)
     if (m.type === "agentManager.addSessionToWorktree" && this.context)
       return addSessionToLifecycleWorktree(this.context, this.lifecycleHost, m.worktreeId, m.sessionId, m.requestId)
-    if (m.type === "agentManager.forkSession") return this.onForkSession(m.sessionId, m.worktreeId, m.messageId)
+    if (m.type === "agentManager.forkSession") return this.onForkSession(m)
     if (m.type === "agentManager.closeSession") return this.onCloseSession(m.sessionId)
   }
 
@@ -1225,32 +1227,23 @@ export class AgentManagerProvider implements Disposable {
     return promoteLifecycleSession(ctx, this.lifecycleHost, sessionId)
   }
 
-  private onForkSession(sessionId: string, worktreeId?: string, messageId?: string) {
-    return forkSession(
-      {
-        getClient: () => this.connectionService.getClient(),
-        state: this.getStateManager(),
-        directory: this.getRoot(),
-        postError: (msg) => this.postToWebview({ type: "error", message: msg }),
-        registerWorktreeSession: (sid, dir) => this.registerWorktreeSession(sid, dir),
-        pushState: () => this.pushState(),
-        notifyForked: (s, from, wt) =>
-          this.postToWebview({
-            type: "agentManager.sessionForked",
-            projectId: this.context?.id,
-            sessionId: s.id,
-            forkedFromId: from,
-            worktreeId: wt,
-          }),
-        registerSession: (s) => this.panel?.sessions.registerSession(s),
-        log: (...args) => this.log(...args),
-      },
-      sessionId,
-      worktreeId,
-      messageId,
-    )
+  private postForkError(m: { projectId?: string; requestId?: string }, message: string) {
+    this.postToWebview({ type: "error", message, projectId: m.projectId ?? this.context?.id, requestId: m.requestId })
   }
-
+  private onForkSession(m: Extract<AgentManagerInMessage, { type: "agentManager.forkSession" }>) {
+    const post = (msg: AgentManagerOutMessage) => this.postToWebview(msg)
+    return forkRequest(m, {
+      getClient: () => this.connectionService.getClient(),
+      state: this.getStateManager(),
+      directory: this.getRoot(),
+      postError: (message) => this.postForkError(m, message),
+      registerWorktreeSession: (sid, dir) => this.registerWorktreeSession(sid, dir),
+      pushState: () => this.pushState(),
+      notifyForked: openFork(this.projects.native, post, m.projectId ?? this.context?.id, m.requestId),
+      registerSession: (s) => this.panel?.sessions.registerSession(s, false),
+      log: (...args) => this.log(...args),
+    })
+  }
   /** Stop a session and remove it from Agent Manager. */
   private async onCloseSession(sessionId: string): Promise<null> {
     const ctx = this.context

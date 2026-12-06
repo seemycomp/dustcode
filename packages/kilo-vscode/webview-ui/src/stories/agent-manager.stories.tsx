@@ -318,7 +318,7 @@ function renderChat() {
         <SessionContext.Provider value={session as any}>
           <WorktreeModeProvider>
             <div class="am-chat-wrapper" style={{ height: "100vh" }}>
-              <ChatView onForkSession={() => undefined} />
+              <ChatView onForkDraft={() => undefined} />
             </div>
           </WorktreeModeProvider>
         </SessionContext.Provider>

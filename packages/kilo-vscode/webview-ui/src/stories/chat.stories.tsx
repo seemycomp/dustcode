@@ -34,10 +34,11 @@ import { VscodeUserMessage } from "../components/chat/VscodeUserMessage"
 import { SidebarTopBar } from "../components/chat/SidebarTopBar"
 import { TurnOutcome } from "../components/shared/TurnOutcome"
 import { SessionContext } from "../context/session"
+import { handleWakeupMessage } from "../context/session-wakeup"
 import type { SessionContextValue } from "../context/session-types"
 import { ProviderContext } from "../context/provider"
 import { ServerContext } from "../context/server"
-import { getVSCodeAPI } from "../context/vscode"
+import { getVSCodeAPI, useVSCode } from "../context/vscode"
 import { WorktreeModeProvider } from "../context/worktree-mode"
 import type {
   Message,
@@ -199,7 +200,7 @@ export const ChatViewAgentManagerCompleted: Story = {
           <SessionContext.Provider value={session as any}>
             <WorktreeModeProvider>
               <div style={{ height: "200px", display: "flex", "flex-direction": "column" }}>
-                <ChatView onForkSession={() => undefined} continueInWorktree />
+                <ChatView onForkDraft={() => undefined} continueInWorktree />
               </div>
             </WorktreeModeProvider>
           </SessionContext.Provider>
@@ -255,7 +256,7 @@ export const ChatViewSessionDockStability: Story = {
                 <button data-testid="toggle-goal" onClick={() => setGoal(!goal())}>
                   toggle goal
                 </button>
-                <ChatView onForkSession={() => undefined} continueInWorktree />
+                <ChatView onForkDraft={() => undefined} continueInWorktree />
               </div>
             </WorktreeModeProvider>
           </SessionContext.Provider>
@@ -1813,6 +1814,7 @@ function SwarmToolbar(props: { projectId: string; readonly: boolean }) {
 
 function SwarmScene(props: { board?: SessionBoard; open?: boolean }) {
   const api = getVSCodeAPI()
+  onCleanup(useVSCode().onMessage(handleWakeupMessage))
   const [scene, setScene] = createSignal({
     sessionID: SESSION_ID,
     projectId: "project-a",
@@ -1849,16 +1851,13 @@ function SwarmScene(props: { board?: SessionBoard; open?: boolean }) {
   }
   onMount(() => {
     if (!props.open) return
-    const observer = new MutationObserver(() => {
+    const open = () => {
       const button = document.querySelector<HTMLButtonElement>(
         '.prompt-session-controls [data-component="board-trigger"]',
       )
-      if (!button) return
-      observer.disconnect()
-      button.click()
-    })
-    observer.observe(document.body, { childList: true, subtree: true })
-    onCleanup(() => observer.disconnect())
+      button?.click()
+    }
+    queueMicrotask(open)
   })
   const session = {
     ...mockSessionValue({ id: SESSION_ID }),
@@ -1895,7 +1894,7 @@ export const BoardClosed: Story = {
 }
 
 export const BoardEmpty: Story = {
-  name: "Board, hidden when empty",
+  name: "Board, visible when empty",
   render: () => (
     <StoryProviders sessionID={SESSION_ID} config={{ shared_agent_board: true }} noPadding>
       <SwarmScene board={{ ...swarm, messages: [] }} />

@@ -2,15 +2,16 @@ export * as WakeupEvent from "./wakeup-event"
 
 import { Schema } from "effect"
 import { Event } from "../event"
-import { NonNegativeInt } from "../schema"
+import { NonNegativeInt, optional } from "../schema"
 import { SessionID } from "../session-id"
 
-/** How many wakeups the session still holds after a schedule, cancel, or fire. */
+/** Pending one-shot wakeups (for Keep Awake) and the next resume, including cron. */
 export const Pending = Event.define({
   type: "session.wakeup",
   schema: {
     sessionID: SessionID,
     pending: NonNegativeInt,
+    next: optional(Schema.Struct({ dueAt: NonNegativeInt, description: Schema.String })),
   },
 })
 

@@ -80,6 +80,7 @@ interface MessageListProps {
   isSessionOpen?: (id: string) => boolean
   onShowHistory?: () => void
   onForkMessage?: (sessionId: string, messageId: string) => void
+  onForkResponse?: (sessionId: string, messageId: string) => void
   onEditMessage?: (sessionID: string, messageID: string) => void
   onScrollToBottomReady?: (handler: (() => void) | undefined) => void
   /** Non-tool question requests to render inline at the bottom of the message list */
@@ -926,6 +927,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
           onSelectSession={props.onSelectSession}
           isSessionOpen={props.isSessionOpen}
           onForkMessage={props.onForkMessage}
+          onForkResponse={props.onForkResponse}
           onEditMessage={props.onEditMessage}
           queuedDisabled={props.queuedDisabled}
           editDisabled={props.editDisabled}

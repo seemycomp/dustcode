@@ -4,6 +4,7 @@ import { prettifyError } from "zod/v4"
 import type { CloudSessionMessage, IndexingStatus } from "./services/cli-backend/types"
 import type { PartBatch, PartUpdate } from "./kilo-provider/session-stream-scheduler"
 import type { PartRemove } from "./shared/stream-messages"
+import type { SessionWakeupMessage } from "../webview-ui/src/types/messages/extension-messages"
 import {
   createSessionPageState,
   mergeSessions,
@@ -531,7 +532,7 @@ export type WebviewMessage =
       message: Record<string, unknown>
     }
   | { type: "sessionStatus"; sessionID: string; status: string; attempt?: number; message?: string; next?: number }
-  | { type: "sessionWakeup"; sessionID: string; pending: number }
+  | SessionWakeupMessage
   | {
       type: "sessionTurnClosed"
       sessionID: string
@@ -685,8 +686,7 @@ export function mapSSEEventToWebviewMessage(event: StreamEvent, sessionID: strin
     case "session.wakeup":
       return {
         type: "sessionWakeup" as const,
-        sessionID: event.properties.sessionID,
-        pending: event.properties.pending,
+        ...event.properties,
       }
     case "session.turn.close":
       return {

@@ -25,6 +25,8 @@ export interface AgentManagerOpenDraftInTabRequest {
   type: "agentManager.openDraftInTab"
   projectId: string
   worktreeId: string | null
+  draft?: import("./extension-messages").ForkDraft
+  requestId?: string
 }
 
 export interface AgentManagerOpenSessionInTabRequest {

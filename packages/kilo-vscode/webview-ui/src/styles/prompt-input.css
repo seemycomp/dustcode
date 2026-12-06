@@ -523,6 +523,29 @@
   opacity: 1;
 }
 
+.prompt-image-attachments .image-attachment {
+  width: 32px;
+  height: 32px;
+}
+
+.prompt-image-attachments .image-attachment-remove[data-component="icon-button"] {
+  top: 1px;
+  right: 1px;
+  width: 14px;
+  height: 14px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  z-index: 1;
+  background: var(--surface-raised-base, var(--vscode-editorWidget-background));
+  pointer-events: none;
+}
+
+.prompt-image-attachments .image-attachment:hover .image-attachment-remove,
+.prompt-image-attachments .image-attachment-remove:focus-visible {
+  pointer-events: auto;
+}
+
 .prompt-input-container--dragging {
   border-color: var(--border-focus, var(--vscode-focusBorder, #007fd4));
   border-style: dashed;
@@ -1228,6 +1251,43 @@ body.vscode-reduce-motion .prompt-action {
   top: 8px;
   right: 6px;
   z-index: 3;
+}
+
+.prompt-input-fork {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+}
+
+.prompt-input-fork [aria-busy="true"] [data-component="icon"] {
+  visibility: hidden;
+}
+
+.prompt-fork-spinner {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.prompt-fork-spinner [data-component="spinner"],
+[data-slot="toast-icon"] > [data-component="spinner"] {
+  width: 14px;
+  height: 14px;
+}
+
+.prompt-input-container--fork .prompt-input-issues-overlay {
+  right: 32px;
+}
+
+.prompt-input-container--fork :is(.prompt-input, .prompt-input-highlight-overlay, .prompt-input-placeholder) {
+  padding-right: 58px;
+}
+
+.prompt-input-container--fork .image-attachments {
+  padding-right: 34px;
 }
 
 /* Only shown when the session has an actionable issue (e.g. an MCP server

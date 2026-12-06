@@ -563,6 +563,7 @@ describe("createAutoApproveBridge", () => {
   it("syncs initial state, consumes toggle requests, forwards unrelated messages, and disposes listeners", async () => {
     const posts: unknown[] = []
     const forwarded: unknown[] = []
+    const recover = () => posts.push("recover")
     const listeners = new Set<(active: boolean) => void>()
     const state = { active: false }
     const ctrl: AutoApproveController = {
@@ -585,6 +586,7 @@ describe("createAutoApproveBridge", () => {
         forwarded.push(msg)
         return { type: "forwarded" }
       },
+      recover,
     )
 
     expect(await bridge.handle({ type: "webviewReady" })).toEqual({ type: "forwarded" })
@@ -596,12 +598,13 @@ describe("createAutoApproveBridge", () => {
       { type: "autoApproveState", active: false },
       { type: "autoApproveState", active: false },
       { type: "autoApproveState", active: true },
+      "recover",
     ])
     expect(forwarded).toEqual([{ type: "webviewReady" }, { type: "other" }])
 
     bridge.dispose()
     state.active = false
     for (const listener of listeners) listener(state.active)
-    expect(posts).toHaveLength(3)
+    expect(posts).toHaveLength(4)
   })
 })

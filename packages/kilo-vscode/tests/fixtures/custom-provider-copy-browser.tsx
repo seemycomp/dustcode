@@ -47,7 +47,10 @@ window.addEventListener("fixture-outgoing", (event) => {
       requestId: message.requestId,
       models: [
         { id: "fetched-one", name: "Fetched One" },
-        { id: "fetched-two", name: "Fetched Two" },
+        {
+          id: "fetched-two-with-a-very-long-unbroken-segment-abcdefghijklmnopqrstuvwxyz0123456789",
+          name: "Fetched Two",
+        },
       ],
     })
   }

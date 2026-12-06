@@ -305,6 +305,7 @@ interface SessionAddedMessage {
 
 interface SessionForkedMessage {
   type: "agentManager.sessionForked"
+  requestId?: string
   projectId?: string
   sessionId: string
   forkedFromId: string
@@ -579,6 +580,7 @@ export type AgentManagerOutMessage =
   | ErrorOutMessage
   | SessionAddedMessage
   | SessionForkedMessage
+  | import("../../webview-ui/src/types/messages").PromptForkedMessage
   | SessionClosedMessage
   | MultiVersionProgressMessage
   | SetSessionModelMessage
@@ -1196,6 +1198,8 @@ interface ClearSessionIn {
 
 interface ForkSessionIn {
   type: "agentManager.forkSession"
+  throughMessageId?: string
+  requestId?: string
   projectId?: string
   sessionId: string
   worktreeId?: string

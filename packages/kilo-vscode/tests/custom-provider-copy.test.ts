@@ -258,6 +258,31 @@ it("copies only custom providers into an editable new-provider dialog without ch
       ).toBe(true)
       const bounds = await dialog.boundingBox()
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width)
+      for (const table of [fetched, selected]) {
+        const region = table.locator("..")
+        expect(await region.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(width === 420)
+        expect(
+          await table.locator("tbody td:last-child").evaluateAll((cells) =>
+            cells.every((cell) => {
+              const bounds = cell.getBoundingClientRect()
+              const buttons = Array.from(cell.querySelectorAll("button"), (button) => button.getBoundingClientRect())
+              const first = buttons.at(0)!
+              return buttons.every(
+                (rect) =>
+                  rect.left >= bounds.left &&
+                  rect.right <= bounds.right &&
+                  Math.abs(rect.top + rect.height / 2 - (first.top + first.height / 2)) < 1,
+              )
+            }),
+          ),
+        ).toBe(true)
+      }
+      const row = fetched.getByRole("row").filter({ hasText: "Fetched Two" })
+      const cells = row.getByRole("cell")
+      const choice = cells.first().getByRole("checkbox", { name: /^fetched-two-with-a-very-long-unbroken-segment-/ })
+      await check(choice).toBeChecked()
+      await check(cells.last().getByRole("checkbox")).toHaveCount(0)
+      expect(await cells.first().evaluate((node) => node.scrollWidth === node.clientWidth)).toBe(true)
       await fetched.getByRole("row").nth(1).getByRole("button", { name: "Test Image", exact: true }).click()
       await check.poll(() => page.evaluate(() => JSON.parse(document.body.dataset.probe!).model)).toBe("fetched-one")
       const probe = await page.evaluate(() => JSON.parse(document.body.dataset.probe!))
@@ -274,14 +299,41 @@ it("copies only custom providers into an editable new-provider dialog without ch
       await check(page.getByRole("dialog").last().getByRole("alert")).toHaveText("Connection refused")
       await page.keyboard.press("Escape")
       await check(page.getByRole("dialog")).toHaveCount(1)
-      await fetched.getByRole("checkbox", { name: "fetched-two", exact: true }).press("Space")
-      await check(fetched.getByRole("checkbox", { name: "fetched-two", exact: true })).not.toBeChecked()
+      await choice.press("Space")
+      await check(choice).not.toBeChecked()
       await dialog.getByRole("button", { name: "Add 1 model(s)", exact: true }).click()
       await check(selected.getByRole("textbox", { name: "ID", exact: true }).last()).toHaveValue("fetched-one")
       await check(fetched.getByRole("row")).toHaveCount(2)
-      await selected.getByRole("row").last().getByRole("checkbox", { name: "Reasoning", exact: true }).press("Space")
-      await selected.getByRole("row").last().getByRole("checkbox", { name: "High", exact: true }).press("Space")
-      await selected.getByRole("row").last().getByRole("checkbox", { name: "Image", exact: true }).press("Space")
+      const model = selected.getByRole("row").last()
+      const checkbox = (name: string) => model.getByRole("checkbox", { name, exact: true })
+      const toggle = async (name: string) => {
+        const box = checkbox(name).locator("..").locator('[data-slot="checkbox-checkbox-control"]')
+        await box.scrollIntoViewIfNeeded()
+        await check(box).toBeInViewport()
+        await box.click()
+        await check(box).toBeInViewport()
+        expect(await dialog.locator('[data-slot="dialog-body"]').evaluate((node) => node.scrollTop)).toBe(0)
+      }
+      const levels = ["Low", "Medium", "High", "Extra High"]
+      for (const name of levels) await check(checkbox(name)).toBeDisabled()
+      await toggle("Reasoning")
+      await check(checkbox("Reasoning")).toBeChecked()
+      await check(model.getByText(/Choose the efforts this model supports/)).toHaveCount(0)
+      for (const name of levels) await check(checkbox(name)).toBeEnabled()
+      await toggle("High")
+      await check(checkbox("High")).not.toBeChecked()
+      await toggle("Reasoning")
+      await check(checkbox("Reasoning")).not.toBeChecked()
+      for (const name of levels) await check(checkbox(name)).toBeDisabled()
+      await toggle("Reasoning")
+      await check(checkbox("High")).toBeEnabled()
+      await check(checkbox("High")).not.toBeChecked()
+      await check(checkbox("Low")).toBeChecked()
+      await toggle("Image")
+      await check(checkbox("Image")).toBeChecked()
+      await toggle("Image")
+      await check(checkbox("Image")).not.toBeChecked()
+      await toggle("Image")
       await dialog.getByRole("button", { name: "Submit", exact: true }).click()
       await check.poll(() => page.evaluate(() => document.body.dataset.saved)).toBeTruthy()
       const saved = await page.evaluate(() => JSON.parse(document.body.dataset.saved!))

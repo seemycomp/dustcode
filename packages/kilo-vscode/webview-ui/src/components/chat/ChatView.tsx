@@ -45,7 +45,8 @@ interface ChatViewProps {
   isSessionOpen?: (id: string) => boolean
   onShowHistory?: () => void
   onForkMessage?: (sessionId: string, messageId: string) => void
-  onForkSession?: (sessionId: string) => void
+  onForkResponse?: (sessionId: string, messageId: string) => void
+  onForkDraft?: import("./PromptInput").PromptInputProps["onForkDraft"]
   readonly?: boolean
   /** Whether this chat owns actionable prompt controls. Defaults to true. */
   interactivePrompts?: boolean
@@ -293,6 +294,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                 isSessionOpen={props.isSessionOpen}
                 onShowHistory={props.onShowHistory}
                 onForkMessage={props.onForkMessage}
+                onForkResponse={server.isConnected() && session.status() === "idle" ? props.onForkResponse : undefined}
                 onEditMessage={edit}
                 queuedDisabled={editing()?.sessionID === id() && !!editing()}
                 editDisabled={!editable() || !!editing()}
@@ -366,6 +368,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                   onFocusChange={props.onFocusChange}
                   resolveEmbeddedTerminal={props.resolveEmbeddedTerminal}
                   manager={props.manager}
+                  onForkDraft={props.onForkDraft}
                 />
               </Show>
             </div>

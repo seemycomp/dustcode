@@ -68,7 +68,7 @@ export async function seedSessionStatuses(
 }
 
 /**
- * Fetch pending wakeup counts for every known directory and seed the webview.
+ * Fetch pending schedules for every known directory and seed the webview.
  * Wakeups are directory scoped, like session status, so each directory needs
  * its own request. A failed directory is logged and skipped: one missing
  * directory must not blank the others. Returns the session IDs that still hold
@@ -90,7 +90,7 @@ export async function seedSessionWakeups(
         for (const item of result.data ?? []) {
           if (accept && !accept(item.sessionID)) continue
           seen.add(item.sessionID)
-          post({ type: "sessionWakeup", sessionID: item.sessionID, pending: item.pending })
+          post({ type: "sessionWakeup", ...item })
         }
       } catch (error) {
         complete = false

@@ -63,6 +63,11 @@ export const HistorySessionMenu: ParentComponent<{
   }
   const open = () => ids().includes(props.sessionId)
   const actionable = () => !props.disabled && !running(props.activity ?? "idle") && props.activity !== "waiting"
+  const fork = () => {
+    if (actionable()) props.actions?.fork?.(props.store.id, props.worktreeId, props.sessionId)
+  }
+  const forkAction = () => (actionable() && props.actions?.fork ? fork : undefined)
+  const unpinned = () => (props.onInspect ?? props.onOpen)()
   const deletable = () => actionable() && !props.sessionId.startsWith(PENDING_PREFIX) && !isPendingTab(props.sessionId)
   const close = (id: string) => {
     if (props.actions) return props.actions.close(props.store.id, id)
@@ -118,20 +123,7 @@ export const HistorySessionMenu: ParentComponent<{
           : undefined
       }
       showFork
-      onFork={
-        actionable()
-          ? () => {
-              if (!actionable()) return
-              if (props.actions?.fork) return props.actions.fork(props.store.id, props.worktreeId, props.sessionId)
-              vscode.postMessage({
-                type: "agentManager.forkSession",
-                projectId: props.store.id,
-                sessionId: props.sessionId,
-                worktreeId: props.worktreeId ?? undefined,
-              })
-            }
-          : undefined
-      }
+      onFork={forkAction()}
       showMoveToWorktree={props.git && (!!props.actions?.transfer || props.worktreeId === null)}
       showCopyToWorktree={props.git && !!props.actions?.transfer}
       transferOptions={
@@ -169,7 +161,7 @@ export const HistorySessionMenu: ParentComponent<{
           : () => {
               const pinned = pin.isPinned(props.sessionId)
               pin.togglePinned(props.sessionId)
-              if (!pinned && !open()) (props.onInspect ?? props.onOpen)()
+               if (!pinned && !open()) unpinned()
             }
       }
       closeable={open()}

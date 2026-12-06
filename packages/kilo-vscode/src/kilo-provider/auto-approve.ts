@@ -8,9 +8,13 @@ export function createAutoApproveBridge(
   ctrl: AutoApproveController,
   post: (msg: unknown) => void,
   next?: Interceptor | null,
+  recover?: () => void,
 ) {
   const send = (active = ctrl.active()) => post({ type: "autoApproveState", active })
-  const sub = ctrl.onChange(send)
+  const sub = ctrl.onChange((active) => {
+    send(active)
+    if (active) recover?.()
+  })
   return {
     dispose: () => sub.dispose(),
     async handle(msg: Record<string, unknown>) {

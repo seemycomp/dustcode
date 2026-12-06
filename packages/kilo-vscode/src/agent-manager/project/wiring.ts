@@ -144,7 +144,7 @@ export function createProjectWiring(opts: {
     const routes = opts.host.projectRoutes?.()
     if (!routes || !opts.host.openDraftInTab) throw new Error("Native chat tabs are unavailable.")
     const scope = resolveNativeDraft(request, { contexts, ready: opts.ready, routes })
-    opts.host.openDraftInTab(scope)
+    opts.host.openDraftInTab(scope, request.draft)
   }
   messages.native = async (request, current) => {
     const routes = opts.host.projectRoutes?.()

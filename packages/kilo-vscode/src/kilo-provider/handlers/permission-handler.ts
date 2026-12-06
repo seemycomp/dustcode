@@ -21,12 +21,17 @@ export type PermissionResponseResult =
 const CANCELLED = "permission reply cancelled"
 export const REQUEST_ROUTE_ERROR = "This request's conversation or working directory could not be verified."
 
+type Route = { directory: string; sessionID: string }
+
 export interface PermissionContext {
   readonly client: KiloClient | null
   readonly currentSessionId: string | undefined
   readonly trackedSessionIds: Set<string>
   readonly sessionDirectories: ReadonlyMap<string, string>
   readonly extraDirectories?: () => string[]
+  readonly shown?: Map<string, Route>
+  current?(): boolean
+  recover?(): void
   autoApprove?: (permission: RecoverablePermission, directory: string) => Promise<boolean>
   postMessage(msg: unknown): void
   getWorkspaceDirectory(sessionId?: string): string
@@ -44,6 +49,10 @@ export interface PermissionContext {
   ) => Promise<PermissionResponseResult>
   isPermissionResponseClaimed?: (requestID: string) => boolean
   clearPermissionResponse?: (requestID: string) => void
+}
+
+function canCheck(error: unknown, saved?: boolean) {
+  return saved || transient(error) || (error instanceof Error && error.name === "TimeoutError")
 }
 
 export function recoveryDirs(workspace: string, dirs: ReadonlyMap<string, string>, extra: string[] = []) {
@@ -97,22 +106,33 @@ export function recoverablePermissions(
 }
 
 /** Share the automatic approval gate between live events and recovered requests. */
-export async function sendPermissionRequest(ctx: PermissionContext, perm: RecoverablePermission, dir?: string) {
-  if (ctx.isPermissionResponseClaimed?.(perm.id)) return
-  if (dir && (!isAbsolute(dir) || ctx.allowsRequest?.(perm.sessionID, dir) === false)) return
-  if (
-    dir &&
-    ctx.autoApprove &&
-    perm.sessionID &&
+export async function sendPermissionRequest(ctx: PermissionContext, perm: RecoverablePermission, dir: string) {
+  const valid = () =>
+    ctx.current?.() !== false &&
+    ctx.allowsRequest?.(perm.sessionID, dir) !== false &&
+    !ctx.isPermissionResponseClaimed?.(perm.id) &&
     ctx.getPermissionDirectory(perm.id) === dir &&
     ctx.getPermissionSession(perm.id) === perm.sessionID
-  ) {
+  if (!isAbsolute(dir) || !perm.sessionID || !valid()) return
+  if (ctx.autoApprove) {
     const handled = await ctx.autoApprove(perm, dir).catch((error: unknown) => {
       console.error("[Dustcode] permission-handler: automatic approval failed:", error)
       return false
     })
-    if (handled || ctx.getPermissionDirectory(perm.id) !== dir || ctx.isPermissionResponseClaimed?.(perm.id)) return
+    if (handled) {
+      if (ctx.current?.() !== false && ctx.shown?.delete(perm.id)) {
+        ctx.postMessage({
+          type: "permissionResolved",
+          permissionID: perm.id,
+          sessionID: perm.sessionID,
+          response: "once",
+        })
+      }
+      return
+    }
+    if (!valid()) return
   }
+  ctx.shown?.set(perm.id, { directory: dir, sessionID: perm.sessionID })
   ctx.postMessage({
     type: "permissionRequest",
     permission: {
@@ -156,6 +176,7 @@ export async function handlePermissionResponse(
     ctx.getPermissionSession(permissionId) !== sessionID ||
     ctx.allowsRequest?.(sessionID, dir) === false
   ) {
+    if (!dir && ctx.shown?.get(permissionId)?.sessionID === sessionID) ctx.recover?.()
     ctx.postMessage({ type: "permissionError", permissionID: permissionId, reason: REQUEST_ROUTE_ERROR })
     return
   }
@@ -165,10 +186,12 @@ export async function handlePermissionResponse(
     ((_requestID: string, _sessionID: string, action: () => Promise<PermissionResponseResult>) => action())
   const action = async (): Promise<PermissionResponseResult> => {
     if (
+      ctx.current?.() === false ||
       ctx.getPermissionDirectory(permissionId) !== dir ||
       ctx.getPermissionSession(permissionId) !== sessionID ||
       ctx.allowsRequest?.(sessionID, dir) === false
-    ) return { kind: "error" }
+    )
+      return { kind: "error" }
 
     const { error, saved } = await respondToPermission(client, {
       requestID: permissionId,
@@ -179,16 +202,22 @@ export async function handlePermissionResponse(
       message: feedback,
       ...(sessionPattern !== undefined && { sessionGrant: { sessionID, pattern: sessionPattern } }),
     })
+    if (ctx.current?.() === false) {
+      ctx.recover?.()
+      return { kind: "error" }
+    }
     if (error) {
       if (isNotFoundError(error)) {
         ctx.clearPermissionDirectory(permissionId)
         void fetchAndSendPendingPermissions(ctx)
         return { kind: "stale" }
       }
-      // An aborted rule save may still complete on the server. If the request
-      // is no longer pending it was applied, so report stale instead of
-      // letting the user retry with a decision that could conflict with it.
-      if (saved && (await permissionSettled(client, dir, permissionId))) {
+      // A lost reply or rule-save response does not mean the request is still pending.
+      if (canCheck(error, saved) && (await permissionSettled(client, dir, permissionId).catch(() => false))) {
+        if (ctx.current?.() === false) {
+          ctx.recover?.()
+          return { kind: "error" }
+        }
         ctx.clearPermissionDirectory(permissionId)
         void fetchAndSendPendingPermissions(ctx)
         return { kind: "stale" }
@@ -204,6 +233,7 @@ export async function handlePermissionResponse(
     console.error("[Dustcode] KiloProvider: Failed to process permission response:", error)
     return { kind: "error" } as const
   })
+  if (result.kind !== "error") ctx.shown?.delete(permissionId)
   if (result.kind === "error") {
     ctx.postMessage({ type: "permissionError", permissionID: permissionId })
     return
@@ -220,6 +250,43 @@ export async function handlePermissionResponse(
   })
 }
 
+async function scan(ctx: PermissionContext, client: KiloClient, dirs: string[]) {
+  const seen = new Set<string>()
+  const scanned = new Map<string, Set<string>>()
+  const pending: Array<{ perm: RecoverablePermission; dir: string }> = []
+  for (const dir of dirs) {
+    if (ctx.current?.() === false) return
+    if (!isAbsolute(dir)) continue
+    const signal = AbortSignal.timeout(5_000)
+    const result = await retry(() => client.permission.list({ directory: dir }, { throwOnError: true, signal })).catch(
+      (err: unknown) => {
+        console.error(`[Dustcode] KiloProvider: Failed to fetch pending permissions for ${dir}:`, err)
+      },
+    )
+    if (!result?.data) continue
+    // Other panels may own requests this panel cannot show; retain all IDs for pruning.
+    scanned.set(dir, new Set(result.data.map((perm) => perm.id)))
+    const eligible = recoverablePermissions(
+      result.data.filter((perm) => ctx.allowsRequest?.(perm.sessionID, dir) !== false),
+      ctx.trackedSessionIds,
+      seen,
+      ctx.isPermissionResponseClaimed,
+    )
+    for (const perm of eligible) pending.push({ perm, dir })
+  }
+  return { scanned, pending }
+}
+
+function reconcile(ctx: PermissionContext, shown: Map<string, Route>, scanned: Map<string, Set<string>>) {
+  for (const [id, item] of shown) {
+    if (scanned.get(item.directory)?.has(id) !== false) continue
+    if (ctx.allowsRequest?.(item.sessionID, item.directory) === false) continue
+    if (ctx.shown?.get(id) !== item) continue
+    ctx.shown?.delete(id)
+    ctx.postMessage({ type: "permissionError", permissionID: id, stale: true })
+  }
+}
+
 /**
  * Fetch all pending permissions from the backend and forward any that belong
  * to tracked sessions to the webview. Called after SSE reconnects and after
@@ -229,45 +296,29 @@ export async function handlePermissionResponse(
 export async function fetchAndSendPendingPermissions(ctx: PermissionContext): Promise<void> {
   const client = ctx.client
   if (!client) return
+  const current = ctx.current ?? (() => true)
   try {
-    const dirs = recoveryDirs(ctx.getWorkspaceDirectory(), ctx.sessionDirectories, ctx.extraDirectories?.() ?? [])
-
-    recovery: for (;;) {
+    recovery: while (current()) {
+      const shown = new Map(ctx.shown)
+      const dirs = recoveryDirs(ctx.getWorkspaceDirectory(), ctx.sessionDirectories, [
+        ...(ctx.extraDirectories?.() ?? []),
+        ...Array.from(shown.values(), (item) => item.directory),
+      ])
       const revision = ctx.getPermissionRevision()
-      const seen = new Set<string>()
-      const scanned = new Map<string, Set<string>>()
-      const pending: Array<{ perm: RecoverablePermission; dir: string }> = []
-      for (const dir of dirs) {
-        if (!isAbsolute(dir)) continue
-        let data: RecoverablePermission[] | undefined
-        try {
-          data = await retry(() => client.permission.list({ directory: dir }, { throwOnError: true })).then(
-            (result) => result.data,
-          )
-        } catch (error) {
-          console.error(`[Dustcode] KiloProvider: Failed to fetch pending permissions for ${dir}:`, error)
-          continue
-        }
-        if (!data) continue
-        // The origin cache is shared; another panel can own requests this panel cannot show.
-        scanned.set(dir, new Set(data.map((perm) => perm.id)))
-        for (const perm of recoverablePermissions(
-          data.filter((perm) => ctx.allowsRequest?.(perm.sessionID, dir) !== false),
-          ctx.trackedSessionIds,
-          seen,
-          (id) => ctx.isPermissionResponseClaimed?.(id) ?? false,
-        ))
-          pending.push({ perm, dir })
-      }
+      const result = await scan(ctx, client, dirs)
+      if (!result || !current()) return
       if (ctx.getPermissionRevision() !== revision) continue
-      for (const { perm, dir } of pending) {
+      reconcile(ctx, shown, result.scanned)
+      for (const { perm, dir } of result.pending) {
+        if (!current()) return
         if (ctx.getPermissionRevision() !== revision) continue recovery
         if (ctx.allowsRequest?.(perm.sessionID, dir) === false) continue
         ctx.recordPermissionDirectory(perm.id, dir, perm.sessionID)
         await sendPermissionRequest(ctx, perm, dir)
       }
+      if (!current()) return
       if (ctx.getPermissionRevision() !== revision) continue
-      for (const [dir, ids] of scanned) ctx.prunePermissionDirectories(ids, new Set([dir]))
+      for (const [dir, ids] of result.scanned) ctx.prunePermissionDirectories(ids, new Set([dir]))
       return
     }
   } catch (error) {

@@ -48,7 +48,7 @@ export class VscodeHost implements Host {
    */
   private readonly routes = new ProjectRouteService()
   private native: ((target: NativeSessionTarget) => Promise<void>) | undefined
-  private draft: ((scope: import("../kilo-provider/options").NativeSessionScope) => void) | undefined
+  private draft: Host["openDraftInTab"]
   private attached: ((ref: import("./project/route").SessionRef, directory: string) => boolean) | undefined
   private deletion: ((ref: import("./project/route").SessionRef) => void) | undefined
   private scope:
@@ -106,10 +106,10 @@ export class VscodeHost implements Host {
     this.draft = open
   }
 
-  openDraftInTab(scope: import("../kilo-provider/options").NativeSessionScope): void {
+  openDraftInTab(...[scope, draft]: Parameters<NonNullable<Host["openDraftInTab"]>>): void {
     if (!this.draft) throw new Error("Native chat tabs are unavailable.")
     scope.validate()
-    this.draft(scope)
+    this.draft(scope, draft)
   }
 
   projectRoutes(): ProjectRouteService {
@@ -338,7 +338,7 @@ export class VscodeHost implements Host {
         fetchSessionPage(await this.connectionService.getClientAsync(directory), { dir: directory, ...input }),
       trackSession: (id) => provider.trackSession(id),
       refreshSessions: () => provider.refreshSessions(),
-      registerSession: (s) => provider.registerSession(s, false, opts.sessionProject?.()),
+      registerSession: (s, select) => provider.registerSession(s, false, opts.sessionProject?.(), select),
       recoverPendingPrompts: () => provider.recoverPendingPrompts(),
       onFollowupAdopted: (cb) => provider.onFollowupAdopted(cb),
       acknowledgeDraft: (draftID, sessionID) => provider.acknowledgeDraft(draftID, sessionID),

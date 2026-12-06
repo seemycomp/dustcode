@@ -25,6 +25,7 @@ interface TranscriptRowViewProps {
   onSelectSession?: (id: string) => boolean | void
   isSessionOpen?: (id: string) => boolean
   onForkMessage?: (sessionId: string, messageId: string) => void
+  onForkResponse?: (sessionId: string, messageId: string) => void
   onEditMessage?: (sessionID: string, messageID: string) => void
   /** Part behind the currently hovered/focused task-timeline bar, if any. */
   highlight?: () => TimelineHighlight | undefined
@@ -172,6 +173,11 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
                   groupTools={row().process && !search.active()}
                   showAssistantCopyPartID={row().copy}
                   timing={row().timing}
+                  onFork={
+                    props.onForkResponse && !props.readonly && row().timing && row().message.time?.completed
+                      ? () => props.onForkResponse?.(row().message.sessionID, row().message.id)
+                      : undefined
+                  }
                   highlight={props.highlight}
                   readonly={props.readonly}
                   interactivePrompts={props.interactivePrompts}

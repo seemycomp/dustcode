@@ -228,7 +228,8 @@ type SidebarSelection = typeof LOCAL | string | null
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent)
 import { ShortcutsDialog } from "./ShortcutsDialog"
 import { defaultBindings } from "./keybind-defaults"
-import { createNativeChat } from "./native-chat"
+import { chatForks, createNativeChat, insertFork } from "./native-chat"
+import { useForkProgress } from "../src/hooks/useForkProgress"
 import { routeDialog } from "./dialog-routing"
 import type { AgentManagerDialogMessage } from "../src/types/messages/agent-manager"
 const AgentManagerContent: Component = () => {
@@ -239,6 +240,7 @@ const AgentManagerContent: Component = () => {
   const [detail, setDetail] = createSignal(false)
   const [modal, setModal] = createSignal<AgentManagerDialogMessage>()
   const native = createNativeChat(vscode.postMessage)
+  const forkProgress = useForkProgress()
   const dialog = useDialog()
   const updateBase = useBaseUpdate(session)
   const update = () =>
@@ -1463,25 +1465,9 @@ const AgentManagerContent: Component = () => {
       }
 
       if (msg.type === "agentManager.sessionForked") {
-        const ev = msg as { type: string; sessionId: string; forkedFromId: string; worktreeId?: string }
-        native.forked(msg.projectId ?? currentProjectId(), ev.forkedFromId, ev.sessionId)
         if (!isCurrent(msg, currentProjectId())) return
-        tabOrderSync.insertAfter(ev.worktreeId, ev.forkedFromId, ev.sessionId)
-        if (!ev.worktreeId) {
-          // Local session: insert new tab after the forked-from tab
-          setLocalSessionIDs((prev) => {
-            const idx = prev.indexOf(ev.forkedFromId)
-            if (idx >= 0) return [...prev.slice(0, idx + 1), ev.sessionId, ...prev.slice(idx + 1)]
-            return [...prev, ev.sessionId]
-          })
-          vscode.postMessage({ type: "agentManager.persistSession", sessionId: ev.sessionId })
-        } else {
-          saveTabMemory()
-          setSelection(ev.worktreeId)
-          evictLocal(ev.sessionId)
-        }
-        session.selectSession(ev.sessionId)
-        requestChatFocus(true)
+        tabOrderSync.insertAfter(msg.worktreeId, msg.forkedFromId, msg.sessionId)
+        if (!msg.worktreeId) setLocalSessionIDs((ids) => insertFork(ids, msg.forkedFromId, msg.sessionId))
       }
 
       if (msg.type === "agentManager.keybindings") {
@@ -1893,13 +1879,10 @@ const AgentManagerContent: Component = () => {
     },
     focus: requestChatFocus,
   })
-  const handleForkSession = (sessionId: string, messageId?: string) => {
-    native.fork(currentProjectId(), sessionId)
+  const forks = chatForks(vscode.postMessage, forkProgress.start, currentProjectId, () => {
     const sel = selection()
-    const msg = { type: "agentManager.forkSession" as const, sessionId, ...(messageId ? { messageId } : {}) }
-    if (!sel || sel === LOCAL) return vscode.postMessage(msg)
-    vscode.postMessage({ ...msg, worktreeId: sel })
-  }
+    return sel && sel !== LOCAL ? sel : undefined
+  })
   const closeDraft = (id: string) => {
     closedDrafts.add(id)
     if (session.isSubmitting(id) || isPendingSend(id)) discardPendingDraft(id)
@@ -2162,7 +2145,7 @@ const AgentManagerContent: Component = () => {
     sessionClose: handleCloseTab,
     get sessionFork() {
       return !readOnly() && !settingUpSelection() && activeProjectId() === currentProjectId()
-        ? handleForkSession
+        ? forks.message
         : undefined
     },
     get sessionNew() {
@@ -2240,15 +2223,7 @@ const AgentManagerContent: Component = () => {
 
   const historyActions: HistoryMenuActions = {
     transfer: openTransfer,
-    fork: (projectId, worktreeId, sessionId) => {
-      native.fork(projectId, sessionId)
-      vscode.postMessage({
-        type: "agentManager.forkSession",
-        projectId,
-        worktreeId: worktreeId ?? undefined,
-        sessionId,
-      })
-    },
+    fork: forks.history,
     new: (projectId, worktreeId, exclusive) => {
       if (worktreeId) {
         native.add(projectId, worktreeId, exclusive)
@@ -2534,8 +2509,9 @@ const AgentManagerContent: Component = () => {
                     worktrees={references}
                     emptyState={intro.render}
                     introduction={intro.visible()}
-                    onForkMessage={readOnly() ? undefined : handleForkSession}
-                    onForkSession={readOnly() ? undefined : handleForkSession}
+                    onForkMessage={readOnly() ? undefined : forks.message}
+                    onForkResponse={forks.response}
+                    onForkDraft={currentProjectId() ? forks.prompt : undefined}
                     onSelectSession={(id) => {
                       if (!focusExistingSession(id)) return false
                       native.open(currentProjectId(), id)

@@ -481,19 +481,28 @@ describe("Wakeup cron", () => {
   it.effect("cancels a session's cron tasks without touching Keep Awake", () =>
     Effect.gen(function* () {
       const wake = yield* Wakeup.Service
+      const recorder = yield* Recorder
       const dir = (yield* TestDir).dir
       const sessionID = session()
 
-      yield* wake.cronCreate({ sessionID, directory: dir, prompt: "one", cron: "*/5 * * * *" })
+      const task = yield* wake.cronCreate({ sessionID, directory: dir, prompt: "one", cron: "*/5 * * * *" })
+      expect(yield* wake.pending(dir)).toEqual([
+        { sessionID, pending: 0, next: { description: "one", dueAt: task.dueAt } },
+      ])
+      expect(recorder.events.at(-1)).toMatchObject({
+        type: "session.wakeup",
+        data: { sessionID, pending: 0, next: { description: "one", dueAt: task.dueAt } },
+      })
       yield* wake.cronCreate({ sessionID, directory: dir, prompt: "two", cron: "*/5 * * * *" })
       yield* wake.schedule({ sessionID, directory: dir, prompt: "wakeup", delay: "1m" })
 
       // A recurring task must never hold Keep Awake.
-      expect(yield* wake.pending(dir)).toEqual([{ sessionID, pending: 1 }])
+      expect(yield* wake.pending(dir)).toEqual([expect.objectContaining({ sessionID, pending: 1 })])
 
       expect(yield* wake.cancelSession(sessionID)).toBe(3)
       expect(yield* wake.cronList({ sessionID })).toEqual([])
       expect(yield* wake.pending(dir)).toEqual([])
+      expect(recorder.events.at(-1)).toMatchObject({ type: "session.wakeup", data: { sessionID, pending: 0 } })
     }),
   )
 

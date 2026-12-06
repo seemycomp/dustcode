@@ -53,7 +53,7 @@ export function WorkParts(props: {
           return !!h && run().some((p) => p.messageID === h.msgId && p.id === h.partId)
         }
         return (
-          <Collapsible variant="ghost" open={open() || targeted()} onOpenChange={setOpen}>
+          <Collapsible class="turn-tool-group" variant="ghost" open={open() || targeted()} onOpenChange={setOpen}>
             <Collapsible.Trigger>
               <span class="truncate">
                 {getToolInfo(run()[0]!.tool).title} &times; {run().length}

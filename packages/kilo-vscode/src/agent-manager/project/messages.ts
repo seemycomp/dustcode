@@ -111,8 +111,11 @@ async function handleHistoryMessage(m: AgentManagerInMessage, deps: ProjectMessa
     try {
       if (!deps.draft) throw new Error("Native chat tabs are unavailable. Reload the extension and try again.")
       await deps.draft(m)
+      if (m.requestId) deps.post({ type: "promptForked", requestId: m.requestId })
     } catch (err) {
-      deps.error(`Unable to open New Session: ${err instanceof Error ? err.message : String(err)}`)
+      const message = `Unable to open New Session: ${err instanceof Error ? err.message : String(err)}`
+      if (m.requestId) deps.post({ type: "error", projectId: m.projectId, requestId: m.requestId, message })
+      else deps.error(message)
     }
     return true
   }

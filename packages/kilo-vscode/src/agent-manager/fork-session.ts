@@ -4,6 +4,8 @@ import { TelemetryProxy, TelemetryEventName } from "../services/telemetry"
 import type { WorktreeStateManager } from "./WorktreeStateManager"
 import { PLATFORM } from "./constants"
 import { recordForkHandoff } from "./fork-handoff"
+import type { AgentManagerSessionForkedMessage, ForkSessionRequest } from "../../webview-ui/src/types/messages"
+import type { ProjectMessageDeps } from "./project/messages"
 
 export interface ForkContext {
   getClient: () => KiloClient
@@ -12,9 +14,29 @@ export interface ForkContext {
   postError: (message: string) => void
   registerWorktreeSession: (sessionId: string, directory: string) => void
   pushState: () => void
-  notifyForked: (session: Session, forkedFromId: string, worktreeId?: string) => void
+  notifyForked: (session: Session, forkedFromId: string, worktreeId?: string) => void | Promise<void>
   registerSession: (session: Session) => void
   log: (...args: unknown[]) => void
+}
+
+export function openFork(
+  open: ProjectMessageDeps["native"],
+  post: (msg: AgentManagerSessionForkedMessage) => void,
+  projectId?: string,
+  requestId?: string,
+): ForkContext["notifyForked"] {
+  return async (session, forkedFromId, worktreeId) => {
+    if (!projectId || !open) throw new Error("Native chat tabs are unavailable.")
+    await open({ type: "agentManager.openSessionInTab", projectId, sessionId: session.id }, () => true)
+    post({ type: "agentManager.sessionForked", projectId, requestId, sessionId: session.id, forkedFromId, worktreeId })
+  }
+}
+
+export function forkRequest(msg: ForkSessionRequest, ctx: ForkContext): Promise<null> {
+  return forkSession(ctx, msg.sessionId, msg.worktreeId, msg.messageId, msg.throughMessageId).catch((err: unknown) => {
+    ctx.postError(getErrorMessage(err))
+    return null
+  })
 }
 
 /**
@@ -28,6 +50,7 @@ export async function forkSession(
   sessionId: string,
   worktreeId?: string,
   messageId?: string,
+  throughMessageId?: string,
 ): Promise<null> {
   let client: KiloClient
   try {
@@ -45,7 +68,9 @@ export async function forkSession(
 
   let forked: Session
   try {
-    const input = { sessionID: sessionId, directory, ...(messageId ? { messageID: messageId } : {}) }
+    const scope = { sessionID: sessionId, directory }
+    const point = throughMessageId ? await boundary(client, scope, throughMessageId) : messageId
+    const input = { ...scope, ...(point ? { messageID: point } : {}) }
     const { data } = await client.session.fork(input, { throwOnError: true })
     forked = data
   } catch (error) {
@@ -60,9 +85,9 @@ export async function forkSession(
     return null
   }
 
-  if (worktreeId && ctx.state) {
-    ctx.state.addSession(forked.id, worktreeId)
-    if (directory) ctx.registerWorktreeSession(forked.id, directory)
+  if (ctx.state) {
+    ctx.state.addSession(forked.id, worktreeId ?? null)
+    if (worktreeId && directory) ctx.registerWorktreeSession(forked.id, directory)
   }
 
   await recordForkHandoff({ client, sessionId: forked.id, directory }).catch((err) => {
@@ -70,8 +95,18 @@ export async function forkSession(
   })
 
   ctx.pushState()
-  ctx.notifyForked(forked, sessionId, worktreeId)
   ctx.registerSession(forked)
+  await ctx.notifyForked(forked, sessionId, worktreeId)
   ctx.log(`Forked session ${sessionId} → ${forked.id}${worktreeId ? ` in worktree ${worktreeId}` : ""}`)
   return null
+}
+
+// The CLI's messageID is exclusive. Resolve it on the host so a partial or
+// stale transcript cannot accidentally fork all the later turns.
+async function boundary(client: KiloClient, scope: { sessionID: string; directory?: string }, id: string) {
+  const { data } = await client.session.messages({ ...scope, limit: 0 }, { throwOnError: true })
+  const ordered = [...data].sort((a, b) => (a.info.id < b.info.id ? -1 : a.info.id > b.info.id ? 1 : 0))
+  const index = ordered.findIndex(({ info }) => info.id === id && info.role === "assistant" && !!info.time.completed)
+  if (index < 0) throw new Error("This response could not be found or is not complete.")
+  return ordered.at(index + 1)?.info.id
 }

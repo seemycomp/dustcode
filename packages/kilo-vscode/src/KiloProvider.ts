@@ -515,6 +515,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private readyResolvers: (() => void)[] = []
   private promptRecoveryQueued = false
   private promptRecovery: Promise<void> | null = null
+  private readonly shownPermissions: NonNullable<PermissionContext["shown"]> = new Map()
   private trackedSessionIds: Set<string> = new Set()
   private readonly removedSessionIds = new Set<string>()
   private readonly openSessionIds = new Set<string>()
@@ -534,7 +535,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private sessionStatusMap = new Map<string, SessionStatus["type"]>() // Latest status used for destructive config warnings.
   private wakeupSessions = new Set<string>() // Sessions with a pending wakeup at the last seed.
   private wakeupSeeding = false // In-flight guard so concurrent transitions share one seed.
-  private wakeupLive = new Map<string, number>() // Live pending counts seen during an in-flight seed.
+  private wakeupLive = new Map<string, boolean>() // Live schedule presence seen during an in-flight seed.
   private activity: Activity = "idle"
   private active = false
   private caption: string | undefined
@@ -690,7 +691,12 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.autoApprove = (permission, directory) =>
       ctrl.approve({ type: "permission.asked", properties: permission }, directory)
     this.autoApproveBridge?.dispose()
-    this.autoApproveBridge = createAutoApproveBridge(ctrl, (msg) => this.postMessage(msg), this.onBeforeMessage)
+    this.autoApproveBridge = createAutoApproveBridge(
+      ctrl,
+      (msg) => this.postMessage(msg),
+      this.onBeforeMessage,
+      () => this.recoverPendingPrompts(),
+    )
     this.onBeforeMessage = (msg) => this.autoApproveBridge!.handle(msg)
   }
 
@@ -908,15 +914,29 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     return slimParts(parts)
   }
 
-  private get forkCtx() {
+  private forkContext(requestId?: string) {
     return {
       connection: this.connectionService,
-      post: (msg: { type: "error"; message: string }) => this.postMessage(msg),
-      register: (session: Session) => this.registerSession(session),
-      forked: (session: Session, sourceID: string) =>
-        this.postMessage({ type: "sessionForked", sessionID: session.id, forkedFromID: sourceID }),
+      post: (msg: { type: "error"; message: string }) => this.postMessage({ ...msg, requestId }),
+      register: (session: Session) => this.registerSession(session, false, undefined, false),
+      forked: async (session: Session, sourceID: string) => {
+        if (this.opts.nativeSessionTab) await this.opts.openSessionInTab?.(session.id)
+        this.postMessage({ type: "sessionForked", sessionID: session.id, forkedFromID: sourceID, requestId })
+      },
       status: (sessionID: string) => this.sessionStatusMap.get(sessionID),
-      directory: (sessionID: string) => this.getWorkspaceDirectory(sessionID),
+      directory: (sessionID: string) => this.writeDirectory(sessionID),
+    }
+  }
+
+  private openPromptFork(message: import("../webview-ui/src/types/messages").OpenPromptForkRequest) {
+    try {
+      if (!this.opts.openDraftInTab) throw new Error("New editor tabs are unavailable.")
+      if (typeof message.draft?.text !== "string" || !Array.isArray(message.draft.images))
+        throw new Error("The draft is unavailable.")
+      this.opts.openDraftInTab({ text: message.draft.text, images: message.draft.images })
+      this.postMessage({ type: "promptForked", requestId: message.requestId })
+    } catch (err) {
+      this.postMessage({ type: "error", requestId: message.requestId, message: getErrorMessage(err) })
     }
   }
 
@@ -1078,10 +1098,11 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     session: Session,
     activate = false,
     project = this.opts.nativeSessionScope?.projectId ?? this.opts.projectQualifier?.()?.projectId,
+    select = true,
   ): void {
     this.opts.nativeSessionScope?.register(session.id)
     this.removedSessionIds.delete(session.id)
-    if (project === (this.opts.nativeSessionScope?.projectId ?? this.opts.projectQualifier?.()?.projectId)) {
+    if (select && project === (this.opts.nativeSessionScope?.projectId ?? this.opts.projectQualifier?.()?.projectId)) {
       this.stopCurrentSessionProcesses(session.id)
       this.setCurrentSession(session)
       this.contextSessionID = session.id
@@ -1379,6 +1400,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   ): void {
     this.isWebviewReady = false
     this.webview = webview
+    this.shownPermissions.clear()
     if (!this.autoApproveBridge) this.onBeforeMessage = options?.onBeforeMessage ?? null
     this.setupWebviewMessageHandler(webview)
     this.initializeConnection()
@@ -1431,6 +1453,32 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       })
       if (intercepted === null) return
       message = intercepted
+
+      if (message.type === "openPromptFork") {
+        return this.openPromptFork(message)
+      }
+
+      if (message.type === "forkSession") {
+        const ctx = this.forkContext(typeof message.requestId === "string" ? message.requestId : undefined)
+        await handleForkSession(ctx, message.sessionId, message.messageId, message.throughMessageId).catch((err) => {
+          ctx.post({ type: "error", message: getErrorMessage(err) })
+        })
+        return
+      }
+
+      if (message.type === "permissionResponse") {
+        await handlePermissionResponse(
+          this.permissionContext(intent.project),
+          message.permissionId,
+          message.sessionID,
+          message.response,
+          message.approvedAlways,
+          message.deniedAlways,
+          message.feedback,
+          message.sessionPattern,
+        )
+        return
+      }
 
       if (
         await handleSessionReview(message, {
@@ -1532,10 +1580,15 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           }
           this.postMessage({ type: "webviewActiveChanged", active: this.active })
           this.visibleTaskStreams.clear()
+          const draft = this.opts.initialDraft
+          if (draft) {
+            this.opts.initialDraft = undefined
+            this.postMessage({ type: "setChatBoxMessage", ...draft })
+          }
           this.flushPendingKiloModel()
+          this.recoverPendingPrompts()
           await this.syncWebviewState("webviewReady")
           this.flushPendingReviewComments()
-          this.recoverPendingPrompts()
           this.readyResolvers.splice(0).forEach((r) => r())
           break
         case "sendMessage": {
@@ -1546,18 +1599,6 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           await this.sendWebviewCommand(message)
           break
         }
-        case "permissionResponse":
-          await handlePermissionResponse(
-            this.permissionContext(intent.project),
-            message.permissionId,
-            message.sessionID,
-            message.response,
-            message.approvedAlways,
-            message.deniedAlways,
-            message.feedback,
-            message.sessionPattern,
-          )
-          break
         case "createSession":
           await this.handleCreateSession()
           break
@@ -1621,11 +1662,6 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           break
         case "openMarketplacePanel":
           this.openMarketplacePanel(message.directory)
-          break
-        case "forkSession":
-          handleForkSession(this.forkCtx, message.sessionId, message.messageId).catch((e) =>
-            console.error("[Dustcode] handleForkSession failed:", e),
-          )
           break
         case "retryConnection":
           console.log("[Dustcode] KiloProvider: 🔄 Retrying connection...")
@@ -1977,7 +2013,16 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     } catch (error) {
       const sid = typeof message.sessionID === "string" ? message.sessionID : undefined
       const reason = getErrorMessage(error)
+      if ((message.type === "forkSession" || message.type === "openPromptFork") && typeof message.requestId === "string") {
+        this.postMessage({ type: "error", requestId: message.requestId, message: reason })
+        return false
+      }
       if (message.type === "permissionResponse") {
+        if (
+          typeof message.permissionId === "string" &&
+          this.shownPermissions.get(message.permissionId)?.sessionID === sid
+        )
+          this.recoverPendingPrompts()
         this.postMessage({ type: "permissionError", permissionID: message.permissionId, reason })
         return false
       }
@@ -2536,6 +2581,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         this.postConnectionState(error)
 
         if (state === "connected") {
+          this.recoverPendingPrompts()
           const target = this.indexingScope
           this.fetchAndSendIndexingStatus(target.directory, target.projectId)
           this.flushPendingKiloModel()
@@ -2548,7 +2594,6 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           try {
             await this.syncWebviewState("sse-connected")
             await this.flushPendingSessionRefresh("sse-connected")
-            this.recoverPendingPrompts()
           } catch (error) {
             console.error("[Dustcode] KiloProvider: ❌ Failed during connected state handling:", error)
             this.postMessage({
@@ -3205,6 +3250,10 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
   private pruneDeletedSession(sessionID: string, directory?: string): void {
     this.removedSessionIds.add(sessionID)
+    for (const [id, item] of this.shownPermissions) {
+      if (item.sessionID === sessionID && (!directory || sameDirectory(item.directory, directory)))
+        this.shownPermissions.delete(id)
+    }
     this.trackedSessionIds.delete(sessionID)
     this.openSessionIds.delete(sessionID)
     for (const [key, session] of this.draftSessions) {
@@ -4220,7 +4269,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         this.client,
         this.connectionService.getKnownDirectories(),
         (message) => this.postMessage(message),
-        (sessionID) => !this.removedSessionIds.has(sessionID),
+        (sessionID) => !this.removedSessionIds.has(sessionID) && !this.wakeupLive.has(sessionID),
       )
       // Only reconcile when every directory answered. A failed directory is
       // absent from `seen`, so clearing on a partial result would drop valid
@@ -4228,8 +4277,8 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       if (complete) {
         const live = this.wakeupLive
         const next = new Set(seen)
-        for (const [sessionID, pending] of live) {
-          if (pending > 0) next.add(sessionID)
+        for (const [sessionID, scheduled] of live) {
+          if (scheduled) next.add(sessionID)
           else next.delete(sessionID)
         }
         // A wakeup that fired or was cancelled while disconnected is absent
@@ -5707,6 +5756,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     if (!stopped || !this.matchesWriteDirectory(sid, dir)) return
     this.mark(sid)
     this.publish(sid, { type: "idle" })
+    if (this.shownPermissions.size) this.recoverPendingPrompts()
   }
 
   private async handleRevertSession(
@@ -5799,8 +5849,19 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   }
 
   private permissionContext(project = this.opts.projectQualifier?.()?.projectId ?? ""): PermissionContext {
+    const client = this.client
+    const webview = this.webview
+    const generation = this.connectionGeneration
     return {
-      client: this.client,
+      client,
+      shown: this.shownPermissions,
+      current: () =>
+        !this.disposed &&
+        this.client === client &&
+        this.webview === webview &&
+        this.connectionGeneration === generation &&
+        (this.opts.projectQualifier?.()?.projectId ?? "") === project,
+      recover: () => this.recoverPendingPrompts(),
       currentSessionId: this.currentSession?.id,
       trackedSessionIds: this.trackedSessionIds,
       sessionDirectories: this.sessionDirectories,
@@ -6323,16 +6384,17 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     // before the trackedSessionIds guard so worktree sessions without an open
     // tab keep their scheduled indicator current.
     if (event.type === "session.wakeup") {
-      const sid = event.properties.sessionID
+      const { sessionID: sid, pending, next } = event.properties
       if (this.removedSessionIds.has(sid)) return
       // Track live sessions too, so a wakeup cancelled while disconnected is
       // still reconciled to zero by the next complete seed.
-      if (event.properties.pending > 0) this.wakeupSessions.add(sid)
+      const scheduled = pending > 0 || next !== undefined
+      if (scheduled) this.wakeupSessions.add(sid)
       else this.wakeupSessions.delete(sid)
-      // While a seed is in flight, remember the live pending count. It is newer
+      // While a seed is in flight, remember the live state. It is newer
       // than the seed response and must win over the seed's reconcile step.
-      if (this.wakeupSeeding) this.wakeupLive.set(sid, event.properties.pending)
-      this.postMessage({ type: "sessionWakeup", sessionID: sid, pending: event.properties.pending })
+      if (this.wakeupSeeding) this.wakeupLive.set(sid, scheduled)
+      this.postMessage({ type: "sessionWakeup", ...event.properties })
       return
     }
 
@@ -6500,8 +6562,8 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         directory &&
         sameDirectory(origin, directory) &&
         this.connectionService.getPermissionSession(id) === sid
-      void sendPermissionRequest(this.permissionCtx, event.properties, proven ? origin : undefined)
-      if (!proven) this.recoverPendingPrompts()
+      if (proven) void sendPermissionRequest(this.permissionCtx, event.properties, origin)
+      else this.recoverPendingPrompts()
       return
     }
 
@@ -6509,6 +6571,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       ? this.mapSyncEventToWebviewMessage(event)
       : mapSSEEventToWebviewMessage(event, sessionID)
     if (!msg) return
+    if (msg.type === "permissionResolved") this.shownPermissions.delete(msg.permissionID)
     if (msg.type === "partUpdated") {
       this.streams.push({ ...msg, part: this.inputs.track(this.slimPart(msg.part)) })
       return

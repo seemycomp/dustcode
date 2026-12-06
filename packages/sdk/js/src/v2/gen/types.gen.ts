@@ -2183,6 +2183,10 @@ export type GlobalEvent = {
         properties: {
           sessionID: string
           pending: number
+          next?: {
+            dueAt: number
+            description: string
+          }
         }
       }
     | SyncEventSessionCreated
@@ -6592,6 +6596,10 @@ export type EventSessionWakeup = {
   properties: {
     sessionID: string
     pending: number
+    next?: {
+      dueAt: number
+      description: string
+    }
   }
 }
 
@@ -9637,6 +9645,10 @@ export type SessionWakeup = {
   data: {
     sessionID: string
     pending: number
+    next?: {
+      dueAt: number
+      description: string
+    }
   }
 }
 
@@ -10693,6 +10705,10 @@ export type EventSessionWakeup1 = {
   properties: {
     sessionID: string
     pending: number
+    next?: {
+      dueAt: number
+      description: string
+    }
   }
 }
 
@@ -17981,6 +17997,10 @@ export type KilocodeWakeupsResponses = {
   200: Array<{
     sessionID: string
     pending: number
+    next?: {
+      dueAt: number
+      description: string
+    }
   }>
 }
 

@@ -5,6 +5,9 @@ import { SessionContext } from "../../webview-ui/src/context/session"
 import { handleWakeupMessage } from "../../webview-ui/src/context/session-wakeup"
 import type { SessionContextValue } from "../../webview-ui/src/context/session-types"
 import { MessageList } from "../../webview-ui/src/components/chat/MessageList"
+import { ChatView } from "../../webview-ui/src/components/chat/ChatView"
+import { useForkProgress } from "../../webview-ui/src/hooks/useForkProgress"
+import { Toast } from "@kilocode/kilo-ui/toast"
 import { PromptInput } from "../../webview-ui/src/components/chat/PromptInput"
 import { post } from "../../webview-ui/src/utils/webview-message"
 import { TaskHeader } from "../../webview-ui/src/components/chat/TaskHeader"
@@ -14,9 +17,9 @@ import { applyKiloTheme, applyVscodeTheme } from "../../../kilo-ui/src/stories/t
 import "@kilocode/kilo-ui/styles"
 import "../../webview-ui/src/styles/chat.css"
 import { ContextUsagePanel } from "../../webview-ui/src/components/chat/ContextUsagePanel"
-import { LocalTabsProvider } from "../../webview-ui/src/context/local-tabs"
+import { LocalTabsProvider, useLocalTabs } from "../../webview-ui/src/context/local-tabs"
 import { SessionTabStrip } from "../../webview-ui/src/components/chat/SessionTabStrip"
-import { getVSCodeAPI } from "../../webview-ui/src/context/vscode"
+import { getVSCodeAPI, useVSCode } from "../../webview-ui/src/context/vscode"
 import { ActivityIcon } from "../../webview-ui/src/components/shared/ActivityIcon"
 import { WorkingIndicator } from "../../webview-ui/src/components/shared/WorkingIndicator"
 import type { Activity } from "../../webview-ui/src/utils/session-activity"
@@ -24,11 +27,15 @@ import "../../webview-ui/agent-manager/agent-manager.css"
 
 applyKiloTheme("kilo-vscode", applyVscodeTheme("dark-modern"))
 const sid = "prompt-browser"
+const fork = location.search.includes("fork-chat")
 if (location.search.includes("working")) {
   window.addEventListener("fixtureReply", (event) => post((event as CustomEvent).detail))
   const api = getVSCodeAPI()
   const send = api.postMessage
   api.postMessage = (message) => {
+    if (fork && message.type === "forkSession") document.body.dataset.fork = JSON.stringify(message)
+    if (fork && message.type === "openPromptFork") document.body.dataset.promptFork = JSON.stringify(message)
+    if (fork && message.type === "sendMessage") document.body.dataset.sent = "true"
     if (message.type === "retrySession" || message.type === "abort") {
       document.body.dataset.control = JSON.stringify(message)
       document.body.dataset.controls = String(Number(document.body.dataset.controls ?? 0) + 1)
@@ -36,9 +43,9 @@ if (location.search.includes("working")) {
     send(message)
   }
 }
-if (location.search.includes("tabs")) {
+if (location.search.includes("tabs") || fork) {
   const api = getVSCodeAPI()
-  let state: unknown = { sidebarSessionTabIDs: [sid, "other-session"], sidebarActiveSessionTabID: sid }
+  let state: unknown = { sidebarSessionTabIDs: fork ? [sid] : [sid, "other-session"], sidebarActiveSessionTabID: sid }
   api.getState = () => state
   api.setState = (value) => {
     state = value
@@ -239,6 +246,30 @@ if (location.search.includes("read-grep")) {
   )
 }
 
+if (location.search.includes("tool-lane")) {
+  messages.splice(0, messages.length - 2)
+  parts["assistant-30"] = (["completed", "completed", "pending", "running"] as const).map(
+    (status, index): Part => ({
+      id: `tool-lane-${index}`,
+      messageID: "assistant-30",
+      type: "tool",
+      tool: index < 2 ? "bash" : "grep",
+      callID: `tool-lane-${index}`,
+      state: {
+        status,
+        input: index < 2 ? { command: "echo test" } : { pattern: "fixture" },
+        output: status === "completed" ? "test" : undefined,
+      },
+    }),
+  )
+}
+
+if (fork) {
+  messages.splice(0, messages.length - 2)
+  messages.at(-1)!.finish = "stop"
+  messages.at(-1)!.time = { created: 3_050, completed: 7_000 }
+}
+
 if (location.search.includes("tool-error")) {
   messages.splice(0, messages.length - 2)
   if (location.search.includes("interrupted")) {
@@ -265,6 +296,7 @@ if (location.search.includes("tool-error")) {
 }
 
 function App() {
+  const [selected, setSelected] = createSignal<string | undefined>(sid)
   if (location.search.includes("activity")) {
     const states: Activity[] = ["idle", "busy", "retry", "waiting", "error", "done", "scheduled"]
     return states.map((state) => (
@@ -289,7 +321,7 @@ function App() {
   }
   const [revision, refresh] = createSignal(0)
   const [work, update] = createSignal({
-    type: "busy" as SessionStatus,
+    type: (fork ? "idle" : "busy") as SessionStatus,
     label: "Thinking",
     submitting: false,
     blocked: false,
@@ -298,8 +330,13 @@ function App() {
   })
   const working = location.search.includes("working")
   const timing = { active: 2000, since: Date.now() }
-  if (location.search.includes("read-grep")) {
+  if (location.search.includes("read-grep") || location.search.includes("tool-lane")) {
     const append = () => {
+      if (location.search.includes("tool-lane")) {
+        parts["assistant-30"] = parts["assistant-30"]!.map((part) =>
+          part.type === "tool" ? { ...part, state: { ...part.state, status: "completed", output: "test" } } : part,
+        )
+      }
       messages.at(-1)!.time = { created: 3_050, completed: 6_000 }
       messages.push({
         ...messages.at(-1)!,
@@ -380,6 +417,22 @@ function App() {
       return (parts[id] ?? []).map((part) => ({ ...part }))
     },
     resubmitMessage: async () => true,
+    ...(fork && {
+      currentSessionID: selected,
+      selectSession: setSelected,
+      clearCurrentSession: () => setSelected(undefined),
+    }),
+  }
+  if (fork) {
+    return (
+      <StoryProviders data={{ ...defaultMockData, message: { [sid]: messages }, part: parts }} noPadding config={{}}>
+        <SessionContext.Provider value={session as unknown as SessionContextValue}>
+          <LocalTabsProvider>
+            <ForkChat />
+          </LocalTabsProvider>
+        </SessionContext.Provider>
+      </StoryProviders>
+    )
   }
   if (location.search.includes("retry"))
     return (
@@ -462,6 +515,36 @@ function App() {
         </div>
       </SessionContext.Provider>
     </StoryProviders>
+  )
+}
+
+function ForkChat() {
+  const tabs = useLocalTabs()
+  const vscode = useVSCode()
+  const forks = useForkProgress()
+  onCleanup(
+    vscode.onMessage((message) => {
+      if (message.type === "sessionForked") {
+        tabs?.openAfter(message.forkedFromID ?? sid, message.sessionID)
+        document.body.dataset.openedFork = tabs?.active()
+      }
+    }),
+  )
+  return (
+    <>
+      <Toast.Region />
+      <ChatView
+        onForkResponse={(sessionId, throughMessageId) => {
+          const requestId = forks.start(sessionId)
+          vscode.postMessage({ type: "forkSession", sessionId, throughMessageId, requestId })
+        }}
+        onForkDraft={
+          location.search.includes("fork-host")
+            ? (draft, requestId) => vscode.postMessage({ type: "openPromptFork", draft, requestId })
+            : undefined
+        }
+      />
+    </>
   )
 }
 
