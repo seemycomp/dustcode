@@ -102,8 +102,20 @@ describe("Playwright MCP lifecycle", () => {
     Object.defineProperties(vscode.workspace, descriptors)
   })
 
-  test("re-registers the same directory after a backend restart", async () => {
+  test("an unused window stays idle through startup, reconnect, folder changes, and instance disposal", async () => {
     await service.syncWithSettings()
+    await service.reregisterIfEnabled()
+    folders(["/repo", "/second"])
+    await Promise.all([...listeners].map((listener) => listener()))
+    await invalidate("/repo")
+    expect(additions).toEqual([])
+    await service.ready("/second")
+    expect(additions).toEqual(["/second"])
+  })
+
+  test("re-registers only the requested directory after a backend restart", async () => {
+    folders(["/repo", "/second"])
+    await service.ready("/repo")
     active.clear()
     await service.reregisterIfEnabled()
     expect(additions).toEqual(["/repo", "/repo"])
@@ -113,7 +125,7 @@ describe("Playwright MCP lifecycle", () => {
   test("prompt readiness waits for in-flight MCP startup without restarting it", async () => {
     const gate = Promise.withResolvers<void>()
     pending = gate.promise
-    const registration = service.syncWithSettings()
+    const registration = service.ready("/repo")
     await started.promise
     let sent = false
     const prompt = service.ready("/repo").then(() => {
@@ -132,17 +144,18 @@ describe("Playwright MCP lifecycle", () => {
     pending = gate.promise
     service.dispose()
     service = new BrowserAutomationService(connection, 5)
-    const registration = service.syncWithSettings()
+    const prompt = service.ready("/repo")
     await started.promise
-    await service.ready("/repo")
+    await prompt
     expect(active.size).toBe(0)
     gate.resolve()
-    await registration
+    await service.ready("/repo")
+    expect(additions).toEqual(["/repo"])
     expect(active.has("/repo")).toBe(true)
   })
 
   test("prompt readiness repairs lost registration before the disposal event arrives", async () => {
-    await service.syncWithSettings()
+    await service.ready("/repo")
     active.clear()
     await service.ready("/repo")
     expect(additions).toEqual(["/repo", "/repo"])
@@ -167,9 +180,27 @@ describe("Playwright MCP lifecycle", () => {
     expect(active.has("/repo")).toBe(true)
   })
 
-  test("disabled Playwright and unrelated worktrees do not block prompts", async () => {
+  test("re-enabling after a failed launch allows a retry only on the next prompt", async () => {
+    failed = true
+    await expect(service.ready("/repo")).rejects.toThrow("could not connect")
+    enabled = false
+    await service.syncWithSettings()
+    failed = false
+    enabled = true
+    await service.syncWithSettings()
+    await service.reregisterIfEnabled()
+    expect(additions).toEqual(["/repo"])
+    await service.ready("/repo")
+    expect(additions).toEqual(["/repo", "/repo"])
+    expect(active.has("/repo")).toBe(true)
+  })
+
+  test("disabled Playwright, unrelated worktrees, and untrusted workspaces do not start MCP", async () => {
     await service.ready("/worktree")
     enabled = false
+    await service.ready("/repo")
+    enabled = true
+    Object.defineProperty(vscode.workspace, "isTrusted", { configurable: true, value: false })
     await service.ready("/repo")
     expect(additions).toEqual([])
   })
@@ -191,18 +222,18 @@ describe("Playwright MCP lifecycle", () => {
 
   test("restores registrations after config disposal without an SSE reconnect", async () => {
     folders(["/repo", "/second"])
-    await service.syncWithSettings()
+    await service.ready("/repo")
     await invalidate("/repo")
-    expect(additions).toEqual(["/repo", "/second", "/repo"])
+    expect(additions).toEqual(["/repo", "/repo"])
     expect(active.has("/repo")).toBe(true)
     expect(removals).toEqual([])
     await invalidate("/second")
-    expect(active.size).toBe(2)
-    expect(additions).toEqual(["/repo", "/second", "/repo", "/second"])
+    expect(active.size).toBe(1)
+    expect(additions).toEqual(["/repo", "/repo"])
   })
 
   test("ignores disposal for unrelated Agent Manager directories", async () => {
-    await service.syncWithSettings()
+    await service.ready("/repo")
     expect(events.size).toBe(1)
     await invalidate("/worktree")
     expect(additions).toEqual(["/repo"])
@@ -212,37 +243,39 @@ describe("Playwright MCP lifecycle", () => {
   test("matches canonical disposal paths to workspace aliases", async () => {
     const dir = tmpdir()
     folders([dir])
-    await service.syncWithSettings()
+    await service.ready(dir)
     await invalidate(realpathSync(dir))
     expect(additions).toEqual([dir, dir])
   })
 
   test("does not restore after disposal of the service", async () => {
-    await service.syncWithSettings()
+    await service.ready("/repo")
     service.dispose()
     await invalidate("/repo")
+    await service.ready("/repo")
     expect(events.size).toBe(0)
     expect(additions).toEqual(["/repo"])
   })
 
   test("does not restore a disposed registration when disabled", async () => {
-    await service.syncWithSettings()
+    await service.ready("/repo")
     enabled = false
     expect(events.size).toBe(1)
     await invalidate("/repo")
     expect(additions).toEqual(["/repo"])
     expect(removals).toEqual([])
     expect(active.size).toBe(0)
-    // The handler ran: it dropped the directory, so a reconcile registers it again.
     enabled = true
     await Promise.all([...listeners].map((listener) => listener()))
+    expect(additions).toEqual(["/repo"])
+    await service.ready("/repo")
     expect(additions).toEqual(["/repo", "/repo"])
   })
 
   test("queues disposal behind an in-flight registration", async () => {
     const gate = Promise.withResolvers<void>()
     pending = gate.promise
-    const registration = service.syncWithSettings()
+    const registration = service.ready("/repo")
     await started.promise
     const reset = invalidate("/repo")
     gate.resolve()
@@ -254,7 +287,7 @@ describe("Playwright MCP lifecycle", () => {
   test("a queued disable wins over in-flight registration and reconnect", async () => {
     const gate = Promise.withResolvers<void>()
     pending = gate.promise
-    const registration = service.syncWithSettings()
+    const registration = service.ready("/repo")
     await started.promise
     const reconnect = service.reregisterIfEnabled()
     enabled = false
@@ -267,7 +300,7 @@ describe("Playwright MCP lifecycle", () => {
   })
 
   test("retries a disable on reconnect without losing its directory", async () => {
-    await service.syncWithSettings()
+    await service.ready("/repo")
     connected = false
     enabled = false
     await service.syncWithSettings()
@@ -278,11 +311,14 @@ describe("Playwright MCP lifecycle", () => {
     expect(active.size).toBe(0)
   })
 
-  test("reconciles added and removed folders without restarting retained registrations", async () => {
+  test("disconnects removed folders without starting added or restarting retained folders", async () => {
     folders(["/repo", "/old"])
-    await service.syncWithSettings()
+    await service.ready("/repo")
+    await service.ready("/old")
     folders(["/repo", "/new"])
     await Promise.all([...listeners].map((listener) => listener()))
+    expect(additions).toEqual(["/repo", "/old"])
+    await service.ready("/new")
     expect(additions).toEqual(["/repo", "/old", "/new"])
     expect(removals).toEqual(["/old"])
     expect([...active]).toEqual(["/repo", "/new"])

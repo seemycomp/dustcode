@@ -515,6 +515,12 @@ async function main() {
   // Chunk hashes change between builds. Do not package stale Settings chunks.
   fs.rmSync(path.join(__dirname, "dist", "settings"), { recursive: true, force: true })
   const extensionConfig = getExtensionConfig()
+  const reviewConfig = {
+    ...extensionConfig,
+    entryPoints: ["src/kilo-provider/session-review-worker.ts"],
+    outfile: "dist/session-review-worker.js",
+    plugins: watch ? [esbuildProblemMatcherPlugin] : [],
+  }
   const webviewsConfig = getWebviewsConfig()
   const settingsConfig = {
     ...webviewsConfig,
@@ -549,24 +555,20 @@ async function main() {
   const markdownShikiWorkerConfig = getMarkdownShikiWorkerConfig()
 
   if (watch) {
-    const [extensionCtx, webviewsCtx, settingsCtx, shikiWorkerCtx, markdownShikiWorkerCtx] = await Promise.all([
+    const contexts = await Promise.all([
       esbuild.context(extensionConfig),
+      esbuild.context(reviewConfig),
       esbuild.context(webviewsConfig),
       esbuild.context(settingsConfig),
       esbuild.context(shikiWorkerConfig),
       esbuild.context(markdownShikiWorkerConfig),
     ])
 
-    await Promise.all([
-      extensionCtx.watch(),
-      webviewsCtx.watch(),
-      settingsCtx.watch(),
-      shikiWorkerCtx.watch(),
-      markdownShikiWorkerCtx.watch(),
-    ])
+    await Promise.all(contexts.map((ctx) => ctx.watch()))
   } else {
     await Promise.all([
       esbuild.build(extensionConfig),
+      esbuild.build(reviewConfig),
       esbuild.build(webviewsConfig),
       esbuild.build(settingsConfig),
       esbuild.build(shikiWorkerConfig),

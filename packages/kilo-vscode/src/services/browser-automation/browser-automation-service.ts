@@ -14,6 +14,8 @@ export class BrowserAutomationService implements vscode.Disposable {
   // MCP server name used when registering with the CLI backend
   private static readonly MCP_SERVER_NAME = "kilo-playwright"
   private readonly disposables: vscode.Disposable[] = []
+  // Only prompt discovery creates demand. Keep it across failed starts and backend restarts.
+  private readonly requested = new Set<string>()
   private readonly registered = new Set<string>()
   private queue: Promise<void> = Promise.resolve()
   private disposed = false
@@ -32,9 +34,9 @@ export class BrowserAutomationService implements vscode.Disposable {
         dispose: connectionService.onEvent((event) => {
           if (event.type !== "server.instance.disposed") return
           return this.enqueue(async () => {
-            if (this.disposed) return
+            if (this.disposed || (!this.requested.size && !this.registered.size)) return
             const root = canonicalizePath(event.properties.directory)
-            const dirs = [...new Set([...this.registered, ...this.directories()])].filter((dir) =>
+            const dirs = [...new Set([...this.registered, ...this.requested])].filter((dir) =>
               samePath(canonicalizePath(dir), root),
             )
             if (!dirs.length) return
@@ -48,15 +50,14 @@ export class BrowserAutomationService implements vscode.Disposable {
   }
 
   /**
-   * Read the Playwright settings and enable or disable the MCP server.
-   * Called on construction and when Playwright settings change.
+   * Apply current settings to directories that have requested browser tools.
    */
   syncWithSettings(): Promise<void> {
     return this.enqueue(() => this.apply())
   }
 
   /**
-   * Re-register the MCP server after the CLI backend reconnects.
+   * Restore only requested registrations after the CLI backend reconnects.
    */
   reregisterIfEnabled(): Promise<void> {
     return this.enqueue(() => this.apply())
@@ -67,17 +68,23 @@ export class BrowserAutomationService implements vscode.Disposable {
       if (this.disposed || !this.enabled() || !vscode.workspace.isTrusted) return
       const dir = this.directories().find((dir) => samePath(canonicalizePath(dir), canonicalizePath(directory)))
       if (!dir) return
+      const first = !this.requested.has(dir)
+      this.requested.add(dir)
       const client = this.getClient()
       if (!client) throw new Error("Playwright browser automation is waiting for the CLI connection.")
       // A prompt can arrive before the disposal event or before MCP startup finishes.
       const { data: status } = await client.mcp.status({ directory: dir }, { throwOnError: true })
       const server = status[BrowserAutomationService.MCP_SERVER_NAME]
-      if (server?.status === "connected") return
-      // A failed server stays failed until settings change, reconnect, or
-      // disposal. Do not spawn another npx attempt on every prompt.
-      if (server?.status === "failed") throw BrowserAutomationService.failure((server as { error?: string }).error)
+      if (server?.status === "connected") {
+        this.registered.add(dir)
+        return
+      }
+      // Retry a stale failure after re-enable, but not on every prompt.
+      if (server?.status === "failed" && !first) {
+        throw BrowserAutomationService.failure((server as { error?: string }).error)
+      }
       this.registered.delete(dir)
-      if (!this.enabled()) return
+      if (this.disposed || !this.enabled() || !vscode.workspace.isTrusted) return
       await this.register([dir])
       if (this.enabled() && !this.registered.has(dir)) throw BrowserAutomationService.failure()
     })
@@ -130,8 +137,9 @@ export class BrowserAutomationService implements vscode.Disposable {
   }
 
   private async apply(reconcile = false): Promise<void> {
-    if (this.disposed) return
+    if (this.disposed || (!this.requested.size && !this.registered.size)) return
     if (!this.enabled()) {
+      this.requested.clear()
       await this.unregister()
       return
     }
@@ -140,9 +148,13 @@ export class BrowserAutomationService implements vscode.Disposable {
       return
     }
     const dirs = this.directories()
+    for (const dir of this.requested) {
+      if (!dirs.includes(dir)) this.requested.delete(dir)
+    }
     const removed = [...this.registered].filter((dir) => !dirs.includes(dir))
     if (removed.length) await this.unregister(removed)
-    await this.register(reconcile ? dirs.filter((dir) => !this.registered.has(dir)) : dirs)
+    const requested = [...this.requested].filter((dir) => !reconcile || !this.registered.has(dir))
+    if (requested.length) await this.register(requested)
   }
 
   private enabled(): boolean {
@@ -169,6 +181,7 @@ export class BrowserAutomationService implements vscode.Disposable {
     const command = this.command()
     let failure: unknown
     for (const directory of dirs) {
+      if (this.disposed || !this.enabled() || !vscode.workspace.isTrusted) return
       try {
         const { data: status } = await client.mcp.add(
           {

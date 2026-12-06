@@ -5,6 +5,7 @@ import type { CloudSessionMessage, IndexingStatus } from "./services/cli-backend
 import type { PartBatch, PartUpdate } from "./kilo-provider/session-stream-scheduler"
 import type { PartRemove } from "./shared/stream-messages"
 import type { SessionWakeupMessage } from "../webview-ui/src/types/messages/extension-messages"
+import type { SessionInfo } from "../webview-ui/src/types/messages/sessions"
 import {
   createSessionPageState,
   mergeSessions,
@@ -207,6 +208,7 @@ export function sessionToWebview(
   session: Pick<Session, "id" | "parentID" | "title" | "time" | "summary" | "revert" | "metadata" | "agent" | "model">,
 ) {
   const goal = session.metadata?.["kilo.goal"]
+  const { revert, summary } = session
   return {
     id: session.id,
     parentID: session.parentID ?? null,
@@ -224,8 +226,20 @@ export function sessionToWebview(
     // Use null (not undefined) so the value survives postMessage JSON serialization.
     // Without this, unrevert responses lose the revert key entirely and the
     // SolidJS store merge never clears the existing revert state.
-    revert: session.revert ?? null,
-    summary: session.summary ?? null,
+    revert: revert
+      ? { messageID: revert.messageID, partID: revert.partID, snapshot: revert.snapshot, workspace: revert.workspace }
+      : null,
+    summary: summary
+      ? {
+          additions: summary.additions,
+          deletions: summary.deletions,
+          files: summary.files,
+          // Only the revert banner reads session-level file rows; review loads its diffs separately.
+          diffs: revert
+            ? summary.diffs?.map(({ file, additions, deletions }) => ({ file, additions, deletions }))
+            : undefined,
+        }
+      : null,
     goal:
       goal &&
       typeof goal === "object" &&
@@ -246,7 +260,7 @@ export function sessionToWebview(
             ...("reason" in goal && typeof goal.reason === "string" ? { reason: goal.reason } : {}),
           }
         : null,
-  }
+  } satisfies SessionInfo
 }
 
 export function indexProvidersById(all: ProviderInfo[]): Record<string, ProviderInfo> {

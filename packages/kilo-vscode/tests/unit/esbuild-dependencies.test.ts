@@ -51,6 +51,7 @@ describe("Build Script Dependency Declarations", () => {
       "assets/icon.svg",
       "audio-wav/notify.wav",
       "dist/extension.js",
+      "dist/session-review-worker.js",
       "dist/webview.css",
       "dist/font.woff2",
       "dist/settings/chunk.js",

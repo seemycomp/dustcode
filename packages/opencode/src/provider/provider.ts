@@ -12,6 +12,7 @@ import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { type LanguageModelV3 } from "@ai-sdk/provider"
 import * as ModelsDev from "./models" // kilocode_change - assemble dynamic Kilo models around upstream core catalog
 import { failure } from "@/kilocode/provider/catalog-recovery" // kilocode_change
+import { antigravityLanguage } from "@/kilocode/provider/antigravity" // kilocode_change
 import { Auth } from "../auth"
 import { Env } from "../env"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -2029,8 +2030,9 @@ const layer = Layer.effect(
                 model,
               )
             : sdk.languageModel(model.api.id)
-          s.models.set(key, language)
-          return language
+          const compatible = antigravityLanguage(language, model.api.npm, model.api.id) // kilocode_change
+          s.models.set(key, compatible) // kilocode_change
+          return compatible // kilocode_change
         },
         (cause) =>
           cause instanceof NoSuchModelError

@@ -178,7 +178,7 @@ describe("sessionToWebview", () => {
   })
 
   it("clears optional state omitted from a full session snapshot", () => {
-    const result = sessionToWebview(makeSession())
+    const result = JSON.parse(JSON.stringify(sessionToWebview(makeSession())))
     expect(result.revert).toBeNull()
     expect(result.summary).toBeNull()
     expect(result.goal).toBeNull()
@@ -218,12 +218,30 @@ describe("sessionToWebview", () => {
     },
   )
 
-  it("preserves the workspace restoration outcome from a revert response", () => {
-    const session = {
-      ...makeSession(),
-      revert: { messageID: "msg-1", workspace: "snapshots-disabled" as const },
+  const counts = { files: 3, additions: 8, deletions: 4 }
+  const row = { file: "src/a.ts", additions: 0, deletions: 2 }
+  const summary = { ...counts, diffs: [{ ...row, before: "old", after: "new", patch: "file patch" }] }
+
+  it("sends only aggregate counts for sessions without a revert", () => {
+    const result = JSON.parse(JSON.stringify(sessionToWebview(makeSession({ summary }))))
+    expect(result.summary).toEqual(counts)
+  })
+
+  it("sends revert boundaries and file stats without transferring or mutating diff bodies", () => {
+    const boundary = {
+      messageID: "msg-1",
+      partID: "part-1",
+      snapshot: "snap",
+      workspace: "snapshots-disabled" as const,
     }
-    expect(sessionToWebview(session).revert).toMatchObject({ workspace: "snapshots-disabled" })
+    const revert = { ...boundary, diff: "workspace patch" }
+
+    const reverted = sessionToWebview(makeSession({ summary, revert }))
+    expect(reverted.revert).toEqual(boundary)
+    expect(reverted.summary).toEqual({ ...counts, diffs: [row] })
+
+    expect(summary.diffs.at(0)).toEqual({ ...row, before: "old", after: "new", patch: "file patch" })
+    expect(revert.diff).toBe("workspace patch")
   })
 })
 

@@ -8,6 +8,7 @@ type Dependencies = {
   messages(sessionID: string, directory: string): Promise<unknown[]>
   idle(sessionID: string, directory: string): Promise<boolean>
   dirtyFiles(): string[]
+  scan?(input: ScanInput): Promise<ScanResult>
   store?: { read(key: string): unknown; write(key: string, value: unknown): void }
 }
 type Review = {
@@ -21,6 +22,12 @@ type Review = {
   >
 }
 type Operation = { id: string; file: string; patch: string; kind: "add" | "update" | "delete" | "unsupported" }
+type Candidate = Omit<Operation, "id" | "kind"> & {
+  message: unknown
+  part: unknown
+  index: number
+  kind: Operation["kind"] | "edit" | "empty-edit"
+}
 type Checkpoint = { cursor: string[]; pending?: Operation }
 type Action = "accept" | "reject" | "accept-all" | "reject-all" | "undo-all"
 type Journal = { file: string; checkpoint: Checkpoint; before: Disk; after: string }
@@ -33,6 +40,9 @@ type State = {
 }
 type Disk = { text: string | null; stamp: string; parents: string; ino?: number; dev?: number }
 type Entry = { row: Review["files"][number]; token: string; active: Operation[]; disk?: Disk; before?: string | null }
+type Baseline = Pick<State, "revision" | "fingerprint" | "checkpoints">
+export type ScanInput = Baseline & { root: string; candidates: Candidate[]; next: string }
+export type ScanResult = { fingerprint: string; view: Review }
 const limit = 1024 * 1024
 const capacity = 16 * limit
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
@@ -139,16 +149,14 @@ function kind(
   part: Record<string, unknown>,
   entry: Record<string, unknown>,
   metadata: Record<string, unknown>,
-  patch: string,
-): Operation["kind"] {
+): Candidate["kind"] {
   const tool = part.tool
   if (entry.movePath || entry.type === "move") return "unsupported"
   if (tool === "apply_patch") {
     return entry.type === "add" || entry.type === "update" || entry.type === "delete" ? entry.type : "unsupported"
   }
   if (tool === "edit") {
-    if (record(record(part.state).input).oldString === "") return creation(patch) ? "add" : "unsupported"
-    return creation(patch) ? "unsupported" : "update"
+    return record(record(part.state).input).oldString === "" ? "empty-edit" : "edit"
   }
   if (metadata.exists === true) return "update"
   return metadata.exists === false ? "add" : "unsupported"
@@ -177,8 +185,7 @@ function filename(root: string, entry: Record<string, unknown>) {
   return file
 }
 
-function operations(messages: unknown[], sessionID: string, root: string) {
-  const result: Operation[] = []
+function* candidates(messages: unknown[], sessionID: string, root: string): Generator<Candidate> {
   const sorted = messages
     .map(record)
     .sort((a, b) => compare(text(record(a.info).id ?? a.id), text(record(b.info).id ?? b.id)))
@@ -200,14 +207,36 @@ function operations(messages: unknown[], sessionID: string, root: string) {
         } catch {
           continue // Unsafe metadata is never exposed as an actionable filesystem path.
         }
-        const type = kind(part, entry, metadata, patch)
-        const id = hash(JSON.stringify([info.id, part.id, index, file, patch, type]))
-        if (!result.some((op) => op.id === id)) result.push({ id, file, patch, kind: type })
+        yield { message: info.id, part: part.id, index, file, patch, kind: kind(part, entry, metadata) }
       }
     }
   }
-  if (result.length > 20000) throw new Error("Session review operation limit reached")
+}
+
+function operations(candidates: Iterable<Candidate>) {
+  const result: Operation[] = []
+  const seen = new Set<string>()
+  for (const item of candidates) {
+    let kind = item.kind
+    if (kind === "empty-edit") kind = creation(item.patch) ? "add" : "unsupported"
+    else if (kind === "edit") kind = creation(item.patch) ? "unsupported" : "update"
+    const id = hash(JSON.stringify([item.message, item.part, item.index, item.file, item.patch, kind]))
+    if (seen.has(id)) continue
+    seen.add(id)
+    result.push({ id, file: item.file, patch: item.patch, kind })
+    if (result.length > 20000) throw new Error("Session review operation limit reached")
+  }
   return result
+}
+
+function grouped(ops: Operation[]) {
+  const groups = new Map<string, Operation[]>()
+  for (const op of ops) {
+    const group = groups.get(op.file)
+    if (group) group.push(op)
+    else groups.set(op.file, [op])
+  }
+  return groups
 }
 
 function exact(source: string, inverse: ReturnType<typeof parsePatch>[number]) {
@@ -482,10 +511,86 @@ function mutate(
   }
 }
 
+function scan(root: string, state: Baseline, ops: Operation[], next: string) {
+  const groups = grouped(ops)
+  for (const file of state.checkpoints.keys()) if (!groups.has(file)) groups.set(file, [])
+  const rows: Entry[] = [...groups]
+    .map(([file, active]): Entry | undefined => {
+      const checkpoint = state.checkpoints.get(file)
+      const pending = residual(active, checkpoint)
+      if (!pending.length) return undefined
+      let disk: Disk | undefined
+      let before: string | null | undefined
+      let patch = pending.at(-1)?.patch ?? ""
+      let safe = false
+      let error = ""
+      try {
+        disk = inspect(root, file)
+        before = rollback(pending, disk.text)
+        patch = delta(file, before, disk.text, 3)
+        safe = true
+      } catch (err) {
+        error = String(err)
+      }
+      if (Buffer.byteLength(patch) > limit) patch = ""
+      let stats = { additions: 0, deletions: 0 }
+      try {
+        stats = counts(patch)
+      } catch {
+        safe = false // Malformed tool patches remain read-only.
+      }
+      const token = hash(JSON.stringify([active.map((op) => op.id), checkpoint, disk?.stamp, disk?.parents, error]))
+      const row: Review["files"][number] = {
+        file,
+        before: safe ? text(before) : "",
+        after: safe ? text(disk?.text) : "",
+        patch,
+        ...stats,
+        status: before === null ? "added" : disk?.text === null ? "deleted" : "modified",
+        reviewStatus: "pending",
+        rejectable: safe,
+        stamp: token,
+      }
+      if (safe && before === disk?.text) return undefined
+      return { row, token, active, disk, before }
+    })
+    .filter((item): item is Entry => item !== undefined)
+  const fingerprint = hash(
+    JSON.stringify([ops.map((op) => op.id), rows.map((row) => row.token), [...state.checkpoints]]),
+  )
+  const revision = state.fingerprint === fingerprint ? state.revision : next
+  for (const item of rows) {
+    if (!item.row.rejectable) continue
+    item.row.hunks = parsePatch(item.row.patch!).flatMap((diff) =>
+      diff.hunks.map((hunk) => ({
+        id: hash(JSON.stringify([revision, item.row.file, hunk])),
+        oldStart: hunk.oldStart,
+        oldLines: hunk.oldLines,
+        newStart: hunk.newStart,
+        newLines: hunk.newLines,
+      })),
+    )
+  }
+  return { rows, fingerprint, view: { revision, files: rows.map((item) => item.row) } }
+}
+
+// Both paths use the same scan; only the decision path needs the internal mutation preimages.
+export function scanReview(input: ScanInput): ScanResult {
+  const { fingerprint, view } = scan(input.root, input, operations(input.candidates), input.next)
+  return { fingerprint, view }
+}
+
+function publish(state: State, result: ScanResult) {
+  state.fingerprint = result.fingerprint
+  state.revision = result.view.revision
+  return result.view
+}
+
 /** Checkpoint cursors never evict consumed IDs; an optional atomic store retains them across host reloads. */
 export class SessionReview {
   private readonly states = new Map<string, State>()
-  private readonly busy = new Set<string>()
+  private readonly writers = new Set<string>()
+  private readonly reads = new Map<string, Map<string, Promise<Review>>>()
 
   constructor(private readonly deps: Dependencies) {}
 
@@ -532,98 +637,54 @@ export class SessionReview {
     this.save(state, checkpoints)
   }
 
-  private scan(root: string, state: State, ops: Operation[]) {
-    const groups = new Map<string, Operation[]>()
-    for (const op of ops) {
-      const group = groups.get(op.file) ?? []
-      group.push(op)
-      groups.set(op.file, group)
-    }
-    for (const file of state.checkpoints.keys()) if (!groups.has(file)) groups.set(file, [])
-    const rows: Entry[] = [...groups]
-      .map(([file, active]): Entry | undefined => {
-        const checkpoint = state.checkpoints.get(file)
-        const pending = residual(active, checkpoint)
-        if (!pending.length) return undefined
-        let disk: Disk | undefined
-        let before: string | null | undefined
-        let patch = pending.at(-1)?.patch ?? ""
-        let safe = false
-        let error = ""
-        try {
-          disk = inspect(root, file)
-          before = rollback(pending, disk.text)
-          patch = delta(file, before, disk.text, 3)
-          safe = true
-        } catch (err) {
-          error = String(err)
-        }
-        if (Buffer.byteLength(patch) > limit) patch = ""
-        let stats = { additions: 0, deletions: 0 }
-        try {
-          stats = counts(patch)
-        } catch {
-          safe = false // Malformed tool patches remain read-only.
-        }
-        const token = hash(JSON.stringify([active.map((op) => op.id), checkpoint, disk?.stamp, disk?.parents, error]))
-        const row: Review["files"][number] = {
-          file,
-          before: safe ? text(before) : "",
-          after: safe ? text(disk?.text) : "",
-          patch,
-          ...stats,
-          status: before === null ? "added" : disk?.text === null ? "deleted" : "modified",
-          reviewStatus: "pending",
-          rejectable: safe,
-          stamp: token,
-        }
-        if (safe && before === disk?.text) return undefined
-        return { row, token, active, disk, before }
-      })
-      .filter((item): item is Entry => item !== undefined)
-    const fingerprint = hash(
-      JSON.stringify([ops.map((op) => op.id), rows.map((row) => row.token), [...state.checkpoints]]),
-    )
-    if (state.fingerprint !== fingerprint) {
-      state.fingerprint = fingerprint
-      state.revision = randomUUID()
-    }
-    for (const item of rows) {
-      if (!item.row.rejectable) continue
-      item.row.hunks = parsePatch(item.row.patch!).flatMap((diff) =>
-        diff.hunks.map((hunk) => ({
-          id: hash(JSON.stringify([state.revision, item.row.file, hunk])),
-          oldStart: hunk.oldStart,
-          oldLines: hunk.oldLines,
-          newStart: hunk.newStart,
-          newLines: hunk.newLines,
-        })),
-      )
-    }
-    return { rows, view: { revision: state.revision, files: rows.map((item) => item.row) } }
-  }
-
   async load(sessionID: string, directory: string): Promise<Review> {
     const root = fs.realpathSync(directory)
-    if (this.busy.has(root)) throw new Error("Session review busy")
-    this.busy.add(root)
-    try {
+    if (this.writers.has(root)) throw new Error("Session review busy")
+    const reads = this.reads.get(root) ?? new Map<string, Promise<Review>>()
+    const existing = reads.get(sessionID)
+    if (existing) return existing
+
+    // Register before calling the backend; share the scan only until this load settles.
+    const pending = Promise.resolve().then(async () => {
       const messages = await this.deps.messages(sessionID, root)
-      return this.scan(root, this.state(root, sessionID), operations(messages, sessionID, root)).view
+      const state = this.state(root, sessionID)
+      const input: ScanInput = {
+        root,
+        candidates: [...candidates(messages, sessionID, root)],
+        checkpoints: state.checkpoints,
+        revision: state.revision,
+        fingerprint: state.fingerprint,
+        next: randomUUID(),
+      }
+      const run = input.candidates.length || input.checkpoints.size ? (this.deps.scan ?? scanReview) : scanReview
+      return publish(state, await run(input))
+    })
+    this.reads.set(root, reads)
+    reads.set(sessionID, pending)
+    try {
+      return await pending
     } finally {
-      this.busy.delete(root)
+      reads.delete(sessionID)
+      if (!reads.size) this.reads.delete(root)
     }
+  }
+
+  private lock(root: string) {
+    if (this.writers.has(root) || this.reads.has(root)) throw new Error("Session review busy")
+    this.writers.add(root)
   }
 
   private async prepare(sessionID: string, root: string) {
     const messages = await this.deps.messages(sessionID, root)
     if (!(await this.deps.idle(sessionID, root))) throw new Error("Session must be idle for review decisions")
-    const ops = operations(messages, sessionID, root)
+    const ops = operations(candidates(messages, sessionID, root))
     const final = await this.deps.messages(sessionID, root)
     const idle = await this.deps.idle(sessionID, root)
     if (!idle || running(final, sessionID)) throw new Error("Session must be idle for review decisions")
-    const latest = operations(final, sessionID, root)
-    if (JSON.stringify(ops) !== JSON.stringify(latest)) throw new Error("Stale session review operations")
+    const latest = operations(candidates(final, sessionID, root))
+    // Each ID includes the file, exact patch, kind and position in tool history.
+    if (ops.length !== latest.length || ops.some((op, index) => op.id !== latest.at(index)?.id))
+      throw new Error("Stale session review operations")
     return latest
   }
 
@@ -634,14 +695,12 @@ export class SessionReview {
    */
   async rewind(sessionID: string, directory: string): Promise<void> {
     const root = fs.realpathSync(directory)
-    if (this.busy.has(root)) throw new Error("Session review busy")
-    this.busy.add(root)
+    this.lock(root)
     try {
       const state = this.state(root, sessionID)
       const messages = await this.deps.messages(sessionID, root)
-      const active = operations(messages, sessionID, root)
-      const byFile = new Map<string, Operation[]>()
-      for (const op of active) byFile.set(op.file, [...(byFile.get(op.file) ?? []), op])
+      const active = operations(candidates(messages, sessionID, root))
+      const byFile = grouped(active)
       const checkpoints = new Map<string, Checkpoint>()
       for (const [file, checkpoint] of state.checkpoints) {
         const ops = byFile.get(file) ?? []
@@ -651,7 +710,7 @@ export class SessionReview {
       }
       this.save(state, checkpoints)
     } finally {
-      this.busy.delete(root)
+      this.writers.delete(root)
     }
   }
 
@@ -664,12 +723,12 @@ export class SessionReview {
     hunk?: string,
   ): Promise<Review> {
     const root = fs.realpathSync(directory)
-    if (this.busy.has(root)) throw new Error("Session review busy")
-    this.busy.add(root)
+    this.lock(root)
     try {
       const state = this.state(root, sessionID)
       const ops = await this.prepare(sessionID, root)
-      const current = this.scan(root, state, ops)
+      const current = scan(root, state, ops, randomUUID())
+      publish(state, current)
       if (!revision || current.view.revision !== revision) throw new Error("Stale session review revision")
       const { selected, index, accept } = selection(current.rows, action, file, hunk)
       const dirty = () => {
@@ -710,9 +769,9 @@ export class SessionReview {
         for (const item of selected) unchanged(root, item)
         this.save(state, new Map([...state.checkpoints, ...checkpoints]))
       }
-      return this.scan(root, state, ops).view
+      return publish(state, scan(root, state, ops, randomUUID()))
     } finally {
-      this.busy.delete(root)
+      this.writers.delete(root)
     }
   }
 }

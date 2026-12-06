@@ -1058,6 +1058,84 @@ describe("SessionReview", () => {
     expect(f.read("a")).toBe("A\n")
   })
 
+  it("shares an in-flight load across directory aliases but rechecks disk on the next load and decision", async () => {
+    const f = fixture()
+    f.write("a", "A\nkeep\n")
+    const gate = Promise.withResolvers<void>()
+    let calls = 0
+    const service = new SessionReview({
+      messages: async () => {
+        calls++
+        await gate.promise
+        return [edit("m1", "a", "a\nkeep\n", "A\nkeep\n")]
+      },
+      idle: async () => true,
+      dirtyFiles: () => [],
+    })
+    const first = service.load("s", f.root)
+    const second = service.load("s", `${f.root}${path.sep}.`)
+    gate.resolve()
+    const [a, b] = await Promise.all([first, second])
+    expect(calls).toBe(1)
+    expect(b).toEqual(a)
+
+    f.write("a", "A\noutside\n")
+    const fresh = await service.load("s", f.root)
+    expect(calls).toBe(2)
+    expect(fresh.files[0]?.after).toBe("A\noutside\n")
+    expect(fresh.revision).not.toBe(a.revision)
+    f.write("a", "A\nnewer\n")
+    await expect(service.decide("s", f.root, fresh.revision, "undo-all")).rejects.toThrow("Stale")
+    expect(f.read("a")).toBe("A\nnewer\n")
+  })
+
+  it("allows overlapping sessions and roots but excludes mutations until the last reader finishes", async () => {
+    const f = fixture()
+    const other = fixture()
+    f.write("a", "A\n")
+    other.write("a", "B\n")
+    const gate = Promise.withResolvers<void>()
+    const service = new SessionReview({
+      messages: async (session, root) => {
+        if (session === "s" && root === f.root) await gate.promise
+        return [edit("m1", "a", session, root === f.root ? "A\n" : "B\n", session)]
+      },
+      idle: async () => true,
+      dirtyFiles: () => [],
+    })
+    const slow = service.load("s", f.root)
+    const fast = await service.load("other", f.root)
+    expect(fast.files[0]?.before).toBe("other")
+    const independent = await service.load("s", other.root)
+    expect(independent.files[0]?.after).toBe("B\n")
+    await service.decide("s", other.root, independent.revision, "accept-all")
+    await expect(service.decide("other", f.root, fast.revision, "undo-all")).rejects.toThrow("busy")
+    await expect(service.rewind("other", f.root)).rejects.toThrow("busy")
+    gate.resolve()
+    const view = await slow
+    expect(view.files[0]?.before).toBe("s")
+    await service.decide("other", f.root, fast.revision, "undo-all")
+    await expect(service.decide("s", f.root, view.revision, "undo-all")).rejects.toThrow("Stale")
+    expect(f.read("a")).toBe("other")
+  })
+
+  it("releases a failed shared load so a retry fetches again", async () => {
+    const f = fixture()
+    const gate = Promise.withResolvers<unknown[]>()
+    let calls = 0
+    const service = new SessionReview({
+      messages: async () => (++calls === 1 ? gate.promise : []),
+      idle: async () => true,
+      dirtyFiles: () => [],
+    })
+    const loads = Promise.allSettled([service.load("s", f.root), service.load("s", f.root)])
+    const error = new Error("history unavailable")
+    gate.reject(error)
+    expect(await loads).toEqual(Array(2).fill({ status: "rejected", reason: error }))
+    expect((await service.load("s", f.root)).files).toEqual([])
+    expect(calls).toBe(2)
+  })
+
   it("refuses concurrent decisions across sessions in the same canonical directory", async () => {
     const f = fixture()
     f.write("a", "A\n")
@@ -1071,6 +1149,8 @@ describe("SessionReview", () => {
     const decision = service.decide("s", f.root, view.revision, "reject-all")
     await expect(service.decide("other", f.root, view.revision, "reject-all")).rejects.toThrow("busy")
     await expect(service.load("s", f.root)).rejects.toThrow("busy")
+    await expect(service.load("other", f.root)).rejects.toThrow("busy")
+    await expect(service.rewind("other", f.root)).rejects.toThrow("busy")
     gate.resolve(true)
     await decision
     expect(f.read("a")).toBe("a\n")

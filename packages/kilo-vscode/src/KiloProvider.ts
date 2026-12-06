@@ -6418,7 +6418,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       return
     }
 
-    // Events without sessionID (server.connected, server.heartbeat, indexing.status) → always forward
+    // Events without sessionID (server.connected, indexing.status) → always forward
     // Events with sessionID → only forward if this webview tracks that session
     // message.part.* events are always session-scoped; drop if session unknown.
     if (!sessionID && isSessionScopedPartEvent(event.type)) return

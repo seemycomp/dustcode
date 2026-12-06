@@ -57,6 +57,54 @@ function aborted(signal?: AbortSignal) {
 }
 
 describe("SdkSSEAdapter", () => {
+  it("accepts a heartbeat as proof of connection without broadcasting it to chat views", async () => {
+    const adapter = new SdkSSEAdapter(
+      client(async function* (opts) {
+        yield { payload: { type: "server.heartbeat", properties: {} } }
+        yield sync()
+        await aborted(opts.signal)
+      }),
+    )
+    const events: string[] = []
+    const seen = Promise.withResolvers<void>()
+    adapter.onStateChange((state) => events.push(state))
+    adapter.onEvent((payload) => {
+      events.push(payload.type)
+      if (payload.type === "sync") seen.resolve()
+    })
+    try {
+      adapter.connect()
+      await seen.promise
+      expect(events).toEqual(["connecting", "connected", "sync"])
+    } finally {
+      adapter.dispose()
+    }
+  })
+
+  it("aborts a silent stream and reconnects even without a health poll", async () => {
+    const done = Promise.withResolvers<void>()
+    const states: string[] = []
+    let attempts = 0
+    const adapter = new SdkSSEAdapter(
+      client(async function* (opts) {
+        attempts++
+        yield event()
+        await aborted(opts.signal)
+      }),
+    )
+    adapter.onStateChange((state) => {
+      states.push(state)
+      if (attempts === 2 && state === "connected") done.resolve()
+    })
+    try {
+      adapter.connect()
+      await done.promise
+      expect(states).toEqual(["connecting", "connected", "connecting", "connected"])
+    } finally {
+      adapter.dispose()
+    }
+  }, 30_000)
+
   it("normalizes nested sync envelopes at the SSE boundary", async () => {
     const adapter = new SdkSSEAdapter(
       client(async function* (opts) {

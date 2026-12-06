@@ -57,9 +57,11 @@ describe("VS Code fork CI", () => {
     expect(pkg.scripts["typecheck:vscode"]).toContain("--filter=@kilocode/cli...")
     expect(pkg.scripts["typecheck:vscode"]).toContain("--filter=@kilocode/kilo-console...")
     expect(pkg.scripts["build:vscode"]).toBe("bun run script/kilocode/build-vscode.ts")
-    const hook = await Bun.file(path.join(root, ".husky/pre-push")).text()
-    expect(hook).toContain("bun run typecheck:vscode")
-    expect(hook).not.toContain("@kilocode/kilo-jetbrains")
+  })
+
+  test("keeps validation in CI without a local pre-push hook", async () => {
+    expect(await Bun.file(path.join(root, ".husky/pre-push")).exists()).toBe(false)
+    expect(workflow.jobs.check?.steps.some((step) => step.run === "bun run typecheck:vscode")).toBe(true)
   })
 
   test.skipIf(process.platform !== "win32")(

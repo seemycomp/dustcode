@@ -1,6 +1,7 @@
 import * as vscode from "vscode"
 import type { KiloConnectionService } from "../services/cli-backend"
 import { SessionReview } from "./session-review"
+import { threaded } from "./session-review-thread"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
@@ -18,6 +19,7 @@ export function sessionReview(connection: KiloConnectionService) {
   const directory = directories.get(connection)
   const filename = (key: string) => path.join(directory!, `${createHash("sha256").update(key).digest("hex")}.json`)
   const service = new SessionReview({
+    scan: threaded,
     store: directory
       ? {
           read(key) {

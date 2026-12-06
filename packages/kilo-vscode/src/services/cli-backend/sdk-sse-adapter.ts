@@ -14,6 +14,11 @@ export type SSEEventHandler = (event: SSEPayload, directory?: string) => void
 export type SSEErrorHandler = (error: Error) => void
 export type SSEStateHandler = (state: "connecting" | "connected" | "disconnected") => void
 
+// Keepalives are transport frames, not part of the generated application event union.
+function heartbeat(payload: { type: string }) {
+  return payload.type === "server.heartbeat"
+}
+
 export function normalize(payload: WireSyncPayload): SyncPayload
 export function normalize(payload: WirePayload): SSEPayload
 export function normalize(payload: WirePayload): SSEPayload {
@@ -99,20 +104,6 @@ export class SdkSSEAdapter {
   }
 
   /**
-   * Force the current SSE attempt to reconnect without killing the outer loop.
-   * Aborts only the per-attempt controller so `consumeLoop` re-enters its
-   * reconnection path instead of terminating permanently.
-   */
-  reconnect(): void {
-    if (!this.attemptController) {
-      console.log("[Dustcode] SSE: ⚠️ reconnect() called but no active attempt")
-      return
-    }
-    console.log("[Dustcode] SSE: 🔄 reconnect() — aborting current attempt")
-    this.attemptController.abort()
-  }
-
-  /**
    * Disconnect and clear all registered handlers.
    */
   dispose(): void {
@@ -163,6 +154,7 @@ export class SdkSSEAdapter {
       signal.addEventListener("abort", onAbort)
 
       this.attemptController = attempt
+      this.resetHeartbeat(attempt)
 
       try {
         console.log("[Dustcode] SSE: 🎬 Calling SDK global.event()...")
@@ -189,14 +181,12 @@ export class SdkSSEAdapter {
         })
 
         console.log("[Dustcode] SSE: ⏳ Waiting for first stream event")
-        this.resetHeartbeat(attempt)
-
         for await (const event of events.stream) {
-          if (signal.aborted) {
+          if (attempt.signal.aborted) {
             break
           }
 
-          this.resetHeartbeat(attempt)
+          this.heartbeatTimer?.refresh()
 
           if (!ready) {
             ready = true
@@ -205,7 +195,8 @@ export class SdkSSEAdapter {
             this.notifyState("connected")
           }
 
-          this.notifyEvent(normalize(event.payload), event.directory)
+          // The keepalive has no application data; don't wake every tab to handle it.
+          if (!heartbeat(event.payload)) this.notifyEvent(normalize(event.payload), event.directory)
         }
 
         console.log(
@@ -213,7 +204,7 @@ export class SdkSSEAdapter {
         )
       } catch (error) {
         // Suppress AbortErrors — they are expected when the heartbeat timer
-        // or reconnect() aborts the per-attempt controller.
+        // or disconnect() aborts the per-attempt controller.
         const aborted = signal.aborted || (error instanceof DOMException && error.name === "AbortError")
         if (!aborted) {
           console.error("[Dustcode] SSE: ❌ Stream error:", error)
@@ -221,8 +212,10 @@ export class SdkSSEAdapter {
         }
       } finally {
         signal.removeEventListener("abort", onAbort)
-        this.attemptController = null
-        this.clearHeartbeat()
+        if (this.attemptController === attempt) {
+          this.attemptController = null
+          this.clearHeartbeat()
+        }
       }
 
       if (signal.aborted) {
@@ -236,7 +229,7 @@ export class SdkSSEAdapter {
       await new Promise((resolve) => setTimeout(resolve, wait))
     }
 
-    this.notifyState("disconnected")
+    if (!this.abortController || this.abortController.signal === signal) this.notifyState("disconnected")
   }
 
   /**

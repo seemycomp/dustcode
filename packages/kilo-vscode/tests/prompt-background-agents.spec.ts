@@ -27,6 +27,10 @@ test("Agent panel stops only this session's running agents and clears finished o
         getState: () => undefined,
         setState: () => {},
         postMessage: (message: WebviewMessage) => {
+          if (message.type === "webviewReady") {
+            window.postMessage({ type: "connectionState", state: "connected" }, "*")
+            window.postMessage({ type: "webviewActiveChanged", active: true }, "*")
+          }
           if (message.type === "abort") {
             record(message)
             jobs = jobs.map((job) =>

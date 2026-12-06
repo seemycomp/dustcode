@@ -327,25 +327,31 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                 )}
               </Show>
               <Show when={ownsPrompts() && !props.readonly}>
-                <SessionChanges
-                  files={review.files().map((file) => ({
-                    file: file.file,
-                    additions: file.additions,
-                    deletions: file.deletions,
-                    status: file.reviewStatus,
-                    rejectable: file.rejectable,
-                  }))}
-                  loading={review.loading()}
-                  busy={review.busy()}
-                  error={review.error()}
-                  disabled={session.status() !== "idle"}
-                  onAccept={(file) => review.decide("accept", file)}
-                  onReject={(file) => reject("reject", file)}
-                  onKeepAll={() => review.decide("accept-all")}
-                  onUndoAll={() => reject("undo-all")}
-                  onReview={(file) => vscode.postMessage({ type: "openChanges", file })}
-                  onRetry={review.refresh}
-                />
+                <Show when={id()}>
+                  <SessionChanges
+                    open={review.open()}
+                    onToggle={review.toggle}
+                    ready={!!review.revision()}
+                    count={review.count()}
+                    files={review.files().map((file) => ({
+                      file: file.file,
+                      additions: file.additions,
+                      deletions: file.deletions,
+                      status: file.reviewStatus,
+                      rejectable: file.rejectable,
+                    }))}
+                    loading={review.loading()}
+                    busy={review.busy()}
+                    error={review.error()}
+                    disabled={session.status() !== "idle"}
+                    onAccept={(file) => review.decide("accept", file)}
+                    onReject={(file) => reject("reject", file)}
+                    onKeepAll={() => review.decide("accept-all")}
+                    onUndoAll={() => reject("undo-all")}
+                    onReview={(file) => vscode.postMessage({ type: "openChanges", file })}
+                    onRetry={review.refresh}
+                  />
+                </Show>
                 <PromptInput
                   leadingAction={<SwarmBoardButton state={board} active={true} />}
                   contextUsagePanel={<ContextUsagePanel onClose={toggleUsage} />}

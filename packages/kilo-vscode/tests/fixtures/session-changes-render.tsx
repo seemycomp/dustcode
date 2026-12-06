@@ -25,6 +25,8 @@ const [files, setFiles] = createSignal<Parameters<typeof SessionChanges>[0]["fil
   { file: "src/readonly.ts", additions: 1, deletions: 0, rejectable: false },
 ])
 const [loading, setLoading] = createSignal(false)
+const [open, expand] = createSignal(false)
+const [ready, setReady] = createSignal(false)
 const [busy, setBusy] = createSignal(false)
 const [disabled, setDisabled] = createSignal(false)
 const [error, setError] = createSignal<string>()
@@ -39,6 +41,10 @@ const dispose = mount(() => {
       }}
     >
       <SessionChanges
+        open={open()}
+        onToggle={() => expand(!open())}
+        ready={ready()}
+        count={ready() ? files().length : undefined}
         files={files()}
         loading={loading()}
         busy={busy()}
@@ -63,6 +69,10 @@ const button = (text: string) => {
 }
 const action = (label: string) => node<HTMLButtonElement>(`button[aria-label="${label}"]`)
 await wait()
+assert.equal(root.querySelector(".session-changes-list"), null, "collapsed rows must not mount")
+assert.equal(node(".session-changes-toggle").textContent?.trim(), "Show Changes", "unknown is not zero files")
+node<HTMLButtonElement>(".session-changes-toggle").click()
+setReady(true)
 assert.equal(node("section").title, labels["review.sessionScope"])
 assert.match(root.textContent ?? "", /4 files/)
 assert.equal(node(".session-changes-name").textContent, "Panel.tsx")

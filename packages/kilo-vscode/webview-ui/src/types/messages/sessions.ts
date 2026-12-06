@@ -30,16 +30,6 @@ export interface Message {
   finish?: string
 }
 
-// File diff info (matches Snapshot.FileDiff from CLI backend)
-export interface SessionFileDiff {
-  file: string
-  before: string
-  after: string
-  additions: number
-  deletions: number
-  status?: "added" | "deleted" | "modified"
-}
-
 // Session info (simplified for webview)
 export interface SessionInfo {
   id: string
@@ -61,14 +51,13 @@ export interface SessionInfo {
     messageID: string
     partID?: string
     snapshot?: string
-    diff?: string
     workspace?: "restored" | "snapshots-disabled" | "unavailable" | "not-a-git-repo"
   } | null
   summary?: {
     additions: number
     deletions: number
     files: number
-    diffs?: SessionFileDiff[]
+    diffs?: { file?: string; additions: number; deletions: number }[]
   } | null
 }
 
