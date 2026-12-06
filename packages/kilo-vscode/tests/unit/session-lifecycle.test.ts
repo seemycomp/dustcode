@@ -6,6 +6,7 @@ import {
 } from "../../src/agent-manager/session-lifecycle"
 import { ProjectContexts } from "../../src/agent-manager/project/contexts"
 import { ProjectRegistry } from "../../src/agent-manager/project/registry"
+import { ProjectRouteService } from "../../src/agent-manager/project/route"
 import { WorktreeStateManager } from "../../src/agent-manager/WorktreeStateManager"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -24,32 +25,35 @@ const info: Session = {
 }
 
 describe("session lifecycle merge integration", () => {
-  test("persists a created Local session without an Agent Manager panel", async () => {
+  test.each([false, true])("persists and routes a Local session without a panel (known project: %s)", async (known) => {
     const root = mkdtempSync(join(tmpdir(), "session-lifecycle-"))
     const contexts = new ProjectContexts({
       registry: new ProjectRegistry({ read: () => undefined, write: () => {} }),
       workspaceRoot: () => root,
       deps: { log: () => {}, exists: () => true },
     })
-    const ctx = contexts.active()!
-    const state = ctx.stateManager()
+    if (known) contexts.pinned()
+    const routes = new ProjectRouteService()
     const pushed: string[] = []
     try {
       await persistCreatedSession("new-task", root, {
         contexts,
-        ready: async (project) => {
-          await state.load()
-          return project.ensureReady(async () => ({ ok: true, refsFixed: 0 }))
-        },
+        ready: (project) =>
+          project.ensureReady(async () => ({ ok: true, refsFixed: (await project.stateManager().load()).refsFixed })),
+        routes,
         push: (project) => pushed.push(project.id),
       })
-      expect(state.getSessions()).toEqual([expect.objectContaining({ id: "new-task", worktreeId: null })])
+      const ctx = contexts.pinned()!
+      const state = ctx.peekState()
+      expect(routes.projectRoot({ projectId: ctx.id }, ctx.generation)).toBe(ctx.root)
+      expect(routes.trySessionDirectoryFor({ projectId: ctx.id, sessionId: "new-task" })).toBe(ctx.root)
+      expect(state?.getSessions()).toEqual([expect.objectContaining({ id: "new-task", worktreeId: null })])
       const restored = new WorktreeStateManager(root, () => {})
       await restored.load()
       expect(restored.getSessions()).toEqual([expect.objectContaining({ id: "new-task", worktreeId: null })])
       expect(pushed).toEqual([ctx.id])
     } finally {
-      await state.flush()
+      await contexts.dispose()
       rmSync(root, { recursive: true, force: true })
     }
   })

@@ -36,13 +36,18 @@ export async function persistCreatedSession(
   },
 ): Promise<void> {
   const path = canonicalizePath(directory)
+  // A standalone chat can create a session before the panel discovers the workspace.
+  deps.contexts.pinned()
   const ctx = deps.contexts.byDirectory(path)
   if (!ctx) return
+  const generation = ctx.generation
   const result = await deps.ready(ctx)
-  if (!result.ok || !result.current) throw new Error("The conversation's project is not ready.")
+  if (!result.ok || !result.current || !ctx.isCurrent(generation))
+    throw new Error("The conversation's project is not ready.")
   const state = ctx.stateManager()
   if (state.sessionPlacement(id) === undefined) state.addSession(id, state.findWorktreeByPath(path)?.id ?? null)
-  deps.routes?.registerSession({ projectId: ctx.id, sessionId: id }, path, ctx.generation)
+  deps.routes?.registerProject(ctx.id, ctx.root, generation)
+  deps.routes?.registerSession({ projectId: ctx.id, sessionId: id }, path, generation)
   await state.flush()
   deps.push(ctx)
 }
