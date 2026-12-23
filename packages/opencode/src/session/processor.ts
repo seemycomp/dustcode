@@ -403,8 +403,9 @@ const layer = Layer.effect(
         }
       }
 
-      const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
-        KiloSessionProcessor.observe(attempt, value) // kilocode_change
+      const handleEvent = Effect.fnUntraced(function* (value: StreamEvent, tools: LLM.StreamInput["tools"]) {
+        // kilocode_change - supply tool definitions for safe recovery
+        KiloSessionProcessor.observe(attempt, value, tools) // kilocode_change
         switch (value.type) {
           case "reasoning-start":
             if (value.id in ctx.reasoningMap) return
@@ -611,15 +612,7 @@ const layer = Layer.effect(
 
           case "step-finish": {
             // kilocode_change start - retry only terminally incomplete attempts before settlement
-            if (
-              KiloSessionProcessor.replayable({
-                finish: attempt.finish,
-                text: attempt.text,
-                reasoning: attempt.reasoning,
-                tool: attempt.tool,
-                usage: attempt.usage,
-              })
-            )
+            if (KiloSessionProcessor.replayable(attempt))
               return yield* Effect.fail(
                 new KiloSessionProcessor.IncompleteResponseError(KiloResponseMetadata.read(value.providerMetadata)),
               )
@@ -1002,6 +995,7 @@ const layer = Layer.effect(
 
           const request = () =>
             Effect.gen(function* () {
+              attempt = KiloSessionProcessor.attempt()
               ctx.currentText = undefined
               ctx.reasoningMap = {}
               yield* status.set(ctx.sessionID, { type: "busy" })
@@ -1022,7 +1016,7 @@ const layer = Layer.effect(
               yield* guard.watch.pipe(
                 Effect.raceFirst(
                   stream.pipe(
-                    Stream.tap((event) => handleEvent(event)),
+                    Stream.tap((event) => handleEvent(event, streamInput.tools)),
                     Stream.tap(() => Effect.sync(() => guard.touch())),
                     Stream.takeUntil(() => ctx.needsCompaction),
                     Stream.runDrain,
@@ -1095,17 +1089,9 @@ const layer = Layer.effect(
                   Effect.provideService(Database.Service, database),
                 ))
                   baseline.add(part.id)
-                attempt = KiloSessionProcessor.attempt()
                 yield* request()
               }),
-              replayable: () =>
-                KiloSessionProcessor.replayable({
-                  finish: attempt.finish,
-                  text: attempt.text,
-                  reasoning: attempt.reasoning,
-                  tool: attempt.tool,
-                  usage: attempt.usage,
-                }),
+              replayable: () => KiloSessionProcessor.replayable(attempt),
               discard: () => discard(baseline),
               set: setRetry,
             })

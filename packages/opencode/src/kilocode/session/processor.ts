@@ -17,6 +17,7 @@ import { KiloSessionRetry } from "@/kilocode/session/retry"
 import { computeMetrics as computeMetricsHelper, type TokenRates } from "@/kilocode/session/metrics"
 import { InvalidArgumentsError } from "@/tool/tool"
 import { Branding } from "@opencode-ai/core/kilocode/branding"
+import type { Tool } from "ai"
 
 export type ReviewTelemetry = {
   mode: "review"
@@ -40,6 +41,7 @@ export namespace KiloSessionProcessor {
     text: boolean
     reasoning: boolean
     tool: boolean
+    pending: Map<string, boolean>
     usage: boolean
     finished: boolean
     finish?: string
@@ -397,7 +399,7 @@ export namespace KiloSessionProcessor {
   }
 
   export function attempt(): Attempt {
-    return { text: false, reasoning: false, tool: false, usage: false, finished: false }
+    return { text: false, reasoning: false, tool: false, pending: new Map(), usage: false, finished: false }
   }
 
   /**
@@ -455,9 +457,17 @@ export namespace KiloSessionProcessor {
     },
   }
 
-  export function observe(attempt: Attempt, event: LLMEvent) {
+  export function observe(attempt: Attempt, event: LLMEvent, tools: Record<string, Tool>) {
     if (event.type === "text-delta" && event.text.trim()) attempt.text = true
     if (event.type === "reasoning-delta" && event.text.trim()) attempt.reasoning = true
+    if (event.type === "tool-input-start") {
+      const tool = Object.hasOwn(tools, event.name) ? tools[event.name] : undefined
+      attempt.pending.set(
+        event.id,
+        Boolean(tool?.execute && tool.type !== "provider" && !tool.onInputStart && !tool.onInputDelta),
+      )
+    }
+    if (event.type === "tool-input-end") attempt.pending.delete(event.id)
     if (event.type === "tool-call" || event.type === "tool-result" || event.type === "tool-error") attempt.tool = true
     if (event.type === "step-finish") {
       attempt.finished = true
@@ -470,15 +480,16 @@ export namespace KiloSessionProcessor {
     }
   }
 
-  export function replayable(input: {
-    finish?: string
-    text: boolean
-    reasoning: boolean
-    tool: boolean
-    usage: boolean
-  }) {
-    if (input.finish !== undefined && input.finish !== "unknown") return false
-    if (input.text || input.tool) return false
+  export function replayable(input: Attempt) {
+    if (input.tool) return false
+    // Text before an interrupted local tool can be progress commentary, not a final answer.
+    // The OpenAI Responses SDK reports EOF without a terminal frame as "other" with no usage.
+    const unknown = input.finish === undefined || input.finish === "unknown"
+    if (unknown || (input.finish === "other" && !input.usage)) {
+      if (input.pending.size > 0 && Array.from(input.pending.values()).every(Boolean)) return true
+    }
+    if (!unknown) return false
+    if (input.text) return false
     // Reasoning without text or tools has no actionable output. Retry it through
     // the existing bounded recovery budget instead of silently settling unknown.
     // Keeping this decision here avoids the unbounded loop caused by continuing

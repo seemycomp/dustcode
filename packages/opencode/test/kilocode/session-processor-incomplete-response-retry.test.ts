@@ -1,8 +1,9 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
+import { createOpenAI } from "@ai-sdk/openai"
 import { NodeFileSystem } from "@effect/platform-node"
 import { describe, expect, spyOn } from "bun:test"
-import { APICallError } from "ai"
+import { APICallError, jsonSchema, streamText, tool } from "ai"
 import { Context, Effect, Layer } from "effect"
 import * as Stream from "effect/Stream"
 import { LLMEvent, Usage, type LLMEvent as Event } from "@opencode-ai/llm"
@@ -24,6 +25,7 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { Reference } from "@opencode-ai/core/reference"
 import { Session } from "../../src/session/session"
 import { LLM } from "../../src/session/llm"
+import { LLMAISDK } from "../../src/session/llm/ai-sdk"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionProcessor } from "../../src/session/processor"
 import { SessionRetry } from "../../src/session/retry"
@@ -190,9 +192,7 @@ const env = (event = false) =>
   LayerNode.compile(root, [
     [LLM.node, llmNode],
     [RuntimeFlags.node, RuntimeFlags.layer({ experimentalEventSystem: event })],
-  ]).pipe(
-    Layer.provideMerge(Layer.mergeAll(NodeFileSystem.layer, Bus.layer, SyncEvent.defaultLayer, reference)),
-  )
+  ]).pipe(Layer.provideMerge(Layer.mergeAll(NodeFileSystem.layer, Bus.layer, SyncEvent.defaultLayer, reference)))
 
 const it = testEffect(env())
 const eventIt = testEffect(env(true))
@@ -406,7 +406,7 @@ describe("session processor incomplete response retry", () => {
           yield* ctx.test.reply(
             LLMEvent.stepStart({ index: 0 }),
             LLMEvent.toolInputStart({ id: "call", name: "write" }),
-            LLMEvent.toolInputDelta({ id: "call", name: "write", text: "{\"path\":" }),
+            LLMEvent.toolInputDelta({ id: "call", name: "write", text: '{"path":' }),
           )
           yield* ctx.test.reply(...success())
           const delay = spyOn(SessionRetry, "delay").mockReturnValue(0)
@@ -426,54 +426,126 @@ describe("session processor incomplete response retry", () => {
     ),
   )
 
-  it.effect("does not retry partial visible output", () =>
-    provideTmpdirProject(
-      (dir) =>
-        Effect.gen(function* () {
-          const ctx = yield* setup(dir)
-          const usage = new Usage({})
-          yield* ctx.test.reply(
-            LLMEvent.stepStart({ index: 0 }),
-            LLMEvent.textStart({ id: "partial" }),
-            LLMEvent.textDelta({ id: "partial", text: "Partial" }),
-            LLMEvent.textEnd({ id: "partial" }),
-            LLMEvent.stepFinish({ index: 0, reason: "unknown", usage }),
-            LLMEvent.finish({ reason: "unknown", usage }),
-          )
+  it.live("retries a Responses stream cut off inside a local tool call after commentary", () =>
+    provideTmpdirProject((dir) =>
+      Effect.gen(function* () {
+        const ctx = yield* setup(dir)
+        let executions = 0
+        const tools = {
+          apply_patch: tool({
+            inputSchema: jsonSchema<{ patchText: string }>({ type: "object" }),
+            execute: async () => ++executions,
+          }),
+        }
+        const message = { type: "message", id: "msg_progress", phase: "commentary" }
+        const events = [
+          { type: "response.output_item.added", output_index: 0, item: message },
+          { type: "response.output_text.delta", item_id: message.id, delta: "Updating the file." },
+          { type: "response.output_item.done", output_index: 0, item: message },
+          {
+            type: "response.output_item.added",
+            output_index: 1,
+            item: {
+              type: "function_call",
+              id: "fc_patch",
+              call_id: "call_patch",
+              name: "apply_patch",
+              arguments: "",
+            },
+          },
+          {
+            type: "response.function_call_arguments.delta",
+            output_index: 1,
+            item_id: "fc_patch",
+            delta: '{"patchText":"',
+          },
+        ]
+        const body = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
+        const model = createOpenAI({
+          apiKey: "test",
+          fetch: Object.assign(async () => new Response(body, { headers: { "content-type": "text/event-stream" } }), {
+            preconnect: () => {},
+          }),
+        }).responses("gpt-5.2")
+        const sdk = streamText({ model, prompt: "Update the file", tools })
+        const adapter = LLMAISDK.adapterState()
+        yield* ctx.test.push(
+          Stream.fromAsyncIterable(sdk.fullStream, (error) => error).pipe(
+            Stream.mapEffect((event) => LLMAISDK.toLLMEvents(adapter, event)),
+            Stream.flatMap(Stream.fromIterable),
+          ),
+        )
+        yield* ctx.test.reply(...success())
+        const delay = spyOn(SessionRetry, "delay").mockReturnValue(0)
 
-          expect(yield* ctx.handle.process(ctx.input)).toBe("continue")
-          expect(yield* ctx.test.calls).toBe(1)
-          expect(ctx.handle.message.finish).toBe("unknown")
-          expect((yield* MessageV2.parts(ctx.msg.id)).find((part) => part.type === "text")?.text).toBe("Partial")
-        }),
-      { git: true },
+        try {
+          expect(yield* ctx.handle.process({ ...ctx.input, tools })).toBe("continue")
+        } finally {
+          delay.mockRestore()
+        }
+
+        expect(yield* ctx.test.calls).toBe(2)
+        expect(executions).toBe(0)
+        expect(ctx.handle.message.finish).toBe("stop")
+        const parts = yield* MessageV2.parts(ctx.msg.id)
+        expect(parts.map((part) => part.type)).toEqual(["step-start", "text", "step-finish"])
+        expect(parts.find((part) => part.type === "text")?.text).toBe("Recovered")
+      }),
     ),
   )
 
-  it.effect("does not retry a complete tool call", () =>
-    provideTmpdirProject(
-      (dir) =>
-        Effect.gen(function* () {
-          const ctx = yield* setup(dir)
-          const usage = new Usage({})
-          yield* ctx.test.reply(
-            LLMEvent.stepStart({ index: 0 }),
-            LLMEvent.toolCall({ id: "call", name: "web_search", input: { query: "Kilo" }, providerExecuted: true }),
-            LLMEvent.toolResult({
-              id: "call",
-              name: "web_search",
-              result: { type: "json", value: { output: "result" } },
-              providerExecuted: true,
-            }),
-            LLMEvent.stepFinish({ index: 0, reason: "unknown", usage }),
-            LLMEvent.finish({ reason: "unknown", usage }),
-          )
+  it.live("does not retry partial visible output", () =>
+    provideTmpdirProject((dir) =>
+      Effect.gen(function* () {
+        const ctx = yield* setup(dir)
+        const usage = new Usage({})
+        yield* ctx.test.reply(
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.textStart({ id: "partial" }),
+          LLMEvent.textDelta({ id: "partial", text: "Partial" }),
+          LLMEvent.textEnd({ id: "partial" }),
+          LLMEvent.stepFinish({ index: 0, reason: "unknown", usage }),
+          LLMEvent.finish({ reason: "unknown", usage }),
+        )
 
-          expect(yield* ctx.handle.process(ctx.input)).toBe("continue")
-          expect(yield* ctx.test.calls).toBe(1)
-          expect((yield* MessageV2.parts(ctx.msg.id)).some((part) => part.type === "tool")).toBe(true)
-        }),
-      { git: true },
+        expect(yield* ctx.handle.process(ctx.input)).toBe("continue")
+        expect(yield* ctx.test.calls).toBe(1)
+        expect(ctx.handle.message.finish).toBe("unknown")
+        expect((yield* MessageV2.parts(ctx.msg.id)).find((part) => part.type === "text")?.text).toBe("Partial")
+      }),
+    ),
+  )
+
+  it.live("does not retry a complete tool call even if another tool input is interrupted", () =>
+    provideTmpdirProject((dir) =>
+      Effect.gen(function* () {
+        const ctx = yield* setup(dir)
+        const usage = new Usage({})
+        const tools = {
+          apply_patch: tool({ inputSchema: jsonSchema({ type: "object" }), execute: async () => true }),
+        }
+        yield* ctx.test.reply(
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.toolCall({ id: "call", name: "web_search", input: { query: "Kilo" }, providerExecuted: true }),
+          LLMEvent.toolResult({
+            id: "call",
+            name: "web_search",
+            result: { type: "json", value: { output: "result" } },
+            providerExecuted: true,
+          }),
+          LLMEvent.toolInputStart({ id: "pending", name: "apply_patch" }),
+          LLMEvent.toolInputDelta({ id: "pending", name: "apply_patch", text: '{"patchText":"' }),
+          LLMEvent.stepFinish({ index: 0, reason: "other", usage }),
+          LLMEvent.finish({ reason: "other", usage }),
+        )
+
+        expect(yield* ctx.handle.process({ ...ctx.input, tools })).toBe("continue")
+        expect(yield* ctx.test.calls).toBe(1)
+        const parts = yield* MessageV2.parts(ctx.msg.id)
+        expect(
+          parts.some((part) => part.type === "tool" && part.callID === "call" && part.state.status === "completed"),
+        ).toBe(true)
+      }),
     ),
   )
 
