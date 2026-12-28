@@ -27,6 +27,30 @@ import z from "zod"
 
 export type Layout = ConfigLayoutV1.Layout
 
+// kilocode_change start - declarative Dustcode command hooks
+const HookGroup = Schema.mutable(
+  Schema.Array(
+    Schema.Struct({
+      matcher: Schema.optional(Schema.String).annotate({
+        description: "Regular expression matched against the event value. Omit it or use * to match all.",
+      }),
+      hooks: Schema.mutable(
+        Schema.Array(
+          Schema.Struct({
+            type: Schema.Literal("command"),
+            command: Schema.String.check(Schema.isNonEmpty()),
+            timeout: Schema.optional(PositiveInt).annotate({ description: "Timeout in seconds (default: 60)." }),
+            workspace: Schema.optional(Schema.String).annotate({
+              description: "Regular expression for the absolute checkout path (use forward slashes). Omit to match any checkout in scope.",
+            }),
+          }),
+        ),
+      ),
+    }),
+  ),
+)
+// kilocode_change end
+
 export const WellKnown = Schema.Struct({
   config: Schema.optional(Schema.Json),
   remote_config: Schema.optional(Schema.Json),
@@ -130,6 +154,25 @@ export const Info = Schema.Struct({
   }),
   shared_agent_board: Schema.optional(Schema.Boolean).annotate({
     description: "Share a board between a main session and its task subagents, including nested subagents",
+  }),
+  hooks: Schema.optional(
+    Schema.Struct({
+      SessionStart: Schema.optional(HookGroup),
+      UserPromptSubmit: Schema.optional(HookGroup),
+      PreToolUse: Schema.optional(HookGroup),
+      PostToolUse: Schema.optional(HookGroup),
+      PostToolUseFailure: Schema.optional(HookGroup),
+      Stop: Schema.optional(HookGroup),
+      GoalComplete: Schema.optional(HookGroup).annotate({
+        description: "Required local commands before a Goal can become complete. All commands must exit successfully.",
+      }),
+      PreCompact: Schema.optional(HookGroup),
+    }),
+  ).annotate({
+    description: "Claude Code-style command hooks. Project hooks require global approval via hook_trusted_projects.",
+  }),
+  hook_trusted_projects: Schema.optional(Schema.mutable(Schema.Array(Schema.String))).annotate({
+    description: "Absolute project/worktree roots whose local hooks can run. Honored only in personal global config.",
   }),
   indexing: Schema.optional(IndexingRef).annotate({ description: "Codebase indexing configuration" }),
   console: Schema.optional(

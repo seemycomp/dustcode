@@ -490,9 +490,10 @@ export const MessageList: Component<MessageListProps> = (props) => {
     clearTranscriptHighlights()
   })
 
+  const liveTurn = createMemo(() => rows().find((row) => row.live)?.turn ?? activeUserID())
   const [held, setHeld] = createSignal<TranscriptHold>()
   createEffect(() => {
-    const id = activeUserID()
+    const id = liveTurn()
     const sid = session.currentSessionID()
     const paused = autoScroll.userScrolled()
     setHeld((prev) => retainTurn(prev, sid, id, paused))
@@ -501,7 +502,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
     const item = held()
     const ids = new Set<string>()
     if (item && item.sid === session.currentSessionID()) ids.add(item.turn)
-    const active = activeUserID()
+    const active = liveTurn()
     if (active) ids.add(active)
     return ids
   })

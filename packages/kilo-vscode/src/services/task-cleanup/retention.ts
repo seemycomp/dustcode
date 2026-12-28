@@ -96,11 +96,10 @@ export class RetentionService {
    * Runs one backend retention pass. Throws when the backend is not
    * connected; the backend itself refuses to run when the policy is disabled.
    */
-  async run(force: boolean): Promise<RetentionStatus | null> {
+  async run(force: boolean, directory = this.directory()): Promise<RetentionStatus | null> {
     this.pending++
     try {
       const client = this.connection.getClient()
-      const directory = this.directory()
       const response = await client.kilocode.retention.run(
         { ...(directory ? { directory } : {}), force },
         { throwOnError: true },
@@ -111,9 +110,8 @@ export class RetentionService {
     }
   }
 
-  async status(): Promise<RetentionStatus | null> {
+  async status(directory = this.directory()): Promise<RetentionStatus | null> {
     const client = this.connection.getClient()
-    const directory = this.directory()
     const signal = AbortSignal.timeout(10_000)
     const response = await client.kilocode.retention
       .status(directory ? { directory } : {}, {
@@ -128,9 +126,8 @@ export class RetentionService {
   }
 
   /** Asks the backend to stop the active pass; false when none is running. */
-  async cancel(): Promise<boolean> {
+  async cancel(directory = this.directory()): Promise<boolean> {
     const client = this.connection.getClient()
-    const directory = this.directory()
     const response = await client.kilocode.retention.cancel(directory ? { directory } : {}, { throwOnError: true })
     return response.data.requested
   }

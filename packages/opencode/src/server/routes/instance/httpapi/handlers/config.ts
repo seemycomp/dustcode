@@ -8,11 +8,10 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { filterPromptTrainingModels, nonEmptyProviders } from "@/kilocode/provider/model-filter"
 // kilocode_change end
 import { Provider } from "@/provider/provider"
-import * as InstanceState from "@/effect/instance-state"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { markInstanceForDisposal } from "../lifecycle"
+import * as ModelsRefresh from "@opencode-ai/core/kilocode/models-refresh" // kilocode_change
 
 export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (handlers) =>
   Effect.gen(function* () {
@@ -26,7 +25,7 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
 
     const update = Effect.fn("ConfigHttpApi.update")(function* (ctx) {
       yield* configSvc.update(ctx.payload)
-      yield* markInstanceForDisposal(yield* InstanceState.context)
+      if (ctx.payload.provider || ctx.payload.enabled_providers || ctx.payload.disabled_providers) yield* ModelsRefresh.notify() // kilocode_change
       return ctx.payload
     })
 

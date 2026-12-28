@@ -3,8 +3,7 @@ import { sessionToWebview } from "../kilo-provider-utils"
 import { resolvePlacement } from "./project/placement"
 import type { ProjectContexts } from "./project/contexts"
 import type { AgentManagerOutMessage } from "./types"
-import { samePath } from "./project/paths"
-import { canonicalizePath } from "./project/paths"
+import { canonicalizePath, samePath } from "./project/paths"
 import type { ProjectContext } from "./project/context"
 import type { ProjectInitResult } from "./project/context"
 import type { ProjectRouteService } from "./project/route"
@@ -33,6 +32,7 @@ export async function persistCreatedSession(
     ready: (ctx: ProjectContext) => Promise<ProjectInitResult>
     routes?: ProjectRouteService
     push: (ctx: ProjectContext) => void
+    info?: Session
   },
 ): Promise<void> {
   const path = canonicalizePath(directory)
@@ -49,6 +49,10 @@ export async function persistCreatedSession(
   deps.routes?.registerProject(ctx.id, ctx.root, generation)
   deps.routes?.registerSession({ projectId: ctx.id, sessionId: id }, path, generation)
   await state.flush()
+  if (!ctx.isCurrent(generation)) return
+  if (deps.info?.id === id && deps.info.parentID == null) {
+    if (!stale(deps.info, ctx)) updateView(deps.info, ctx)
+  } else ctx.invalidateSessions()
   deps.push(ctx)
 }
 
@@ -90,16 +94,18 @@ export function sessionProject(
   sessions?: SessionProvider,
   removed?: ReadonlySet<string>,
 ): string | undefined {
+  const dir = directory && canonicalizePath(directory)
+  const matches = (path: string) => !!directory && !!dir && (samePath(path, directory) || samePath(path, dir))
   const owners = [...contexts.values()].filter((ctx) => {
-    if (!directory) return known(ctx, id, sessions) || removed?.has(JSON.stringify([ctx.id, id]))
+    if (!dir) return known(ctx, id, sessions) || removed?.has(JSON.stringify([ctx.id, id]))
     const route = sessions?.routeSessionDirectoryFor?.({ projectId: ctx.id, sessionId: id })
     return (
-      samePath(ctx.root, directory) ||
+      matches(ctx.root) ||
       ctx
         .peekState()
         ?.getWorktrees()
-        .some((tree) => tree.path && samePath(tree.path, directory)) ||
-      (route !== undefined && samePath(route, directory))
+        .some((tree) => tree.path && matches(tree.path)) ||
+      (route !== undefined && matches(route))
     )
   })
   if (owners.length === 1) return owners.at(0)?.id
@@ -142,18 +148,27 @@ function upsert(info: Session, deps: Deps, projectId?: string): void {
   const ctx = projectId
     ? [...deps.contexts.values()].find((ctx) => ctx.id === projectId)
     : ([...deps.contexts.values()].find((ctx) => ctx.peekState()?.sessionPlacement(info.id) !== undefined) ??
-      deps.contexts.byDirectory(dir))
+      deps.contexts.byDirectory(dir) ??
+      deps.contexts.byDirectory(canonicalizePath(dir)))
   if (!ctx || ctx.lifecycle !== "ready") return
   if (deps.removed.has(JSON.stringify([ctx.id, info.id]))) return
-  const previous = ctx.sessions().find((session) => session.id === info.id)
-  if (previous && Date.parse(previous.updatedAt) > info.time.updated) return
+  if (stale(info, ctx)) return
   transferred(info, ctx, deps)
-  if (info.parentID !== undefined && info.parentID !== null) return
-  const placement = resolvePlacement(ctx, info.id, dir)
-  if (!placement) return
-  ctx.upsertSession({ ...sessionToWebview(info), worktreeId: placement.worktreeId })
+  if (info.parentID != null || !updateView(info, ctx)) return
   ctx.invalidateSessions()
   deps.post({ type: "agentManager.projectSessions", projectId: ctx.id, sessions: [...ctx.sessions()] })
+}
+
+function stale(info: Session, ctx: ProjectContext): boolean {
+  const previous = ctx.sessions().find((session) => session.id === info.id)
+  return previous !== undefined && Date.parse(previous.updatedAt) > info.time.updated
+}
+
+function updateView(info: Session, ctx: ProjectContext): boolean {
+  const placement = resolvePlacement(ctx, info.id, info.directory)
+  if (!placement) return false
+  ctx.upsertSession({ ...sessionToWebview(info), worktreeId: placement.worktreeId })
+  return true
 }
 
 export function handleSessionLifecycle(event: unknown, deps: Deps, directory?: string): void {

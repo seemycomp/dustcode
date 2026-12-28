@@ -99,6 +99,7 @@ type TaskDef = Tool.InferDef<typeof TaskTool>
 type ReadDef = Tool.InferDef<typeof ReadTool>
 
 type State = {
+  config: Config.Info // kilocode_change - rebuild tool definitions when config changes without an instance restart
   custom: Tool.Def[]
   builtin: Tool.Def[]
   task: TaskDef
@@ -305,6 +306,7 @@ const layer = Layer.effect(
         // kilocode_change end
 
         return {
+          config: kiloCfg, // kilocode_change
           custom,
           // kilocode_change start
           builtin: KiloToolRegistry.describe(
@@ -340,8 +342,18 @@ const layer = Layer.effect(
       }),
     )
 
+    // kilocode_change start - refresh tool definitions independently of running sessions
+    const current = Effect.fnUntraced(function* () {
+      const cfg = yield* config.get()
+      const cached = yield* InstanceState.get(state)
+      if (cached.config === cfg) return cached
+      yield* InstanceState.invalidate(state)
+      return yield* InstanceState.get(state)
+    })
+    // kilocode_change end
+
     const all: Interface["all"] = Effect.fn("ToolRegistry.all")(function* () {
-      const s = yield* InstanceState.get(state)
+      const s = yield* current() // kilocode_change
       return [...s.builtin.map(ToolNetwork.builtin), ...s.custom] as Tool.Def[] // kilocode_change
     })
 
@@ -444,7 +456,7 @@ const layer = Layer.effect(
     })
 
     const named: Interface["named"] = Effect.fn("ToolRegistry.named")(function* () {
-      const s = yield* InstanceState.get(state)
+      const s = yield* current() // kilocode_change
       return { task: s.task, read: s.read }
     })
 

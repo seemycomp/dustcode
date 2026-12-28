@@ -87,6 +87,7 @@ import { ManagerPresentations } from "./presentations"
 import { abort } from "./native-session-lifetime"
 import type { ProjectContext } from "./project/context"
 import { ProjectContexts } from "./project/contexts"
+import { resolvePlacement } from "./project/placement"
 import { hydrateExpanded } from "./project/hydrate"
 import { createMultiVersion, type MultiVersionHost } from "./provider-multi-version"
 import { handleProjectMessage, routeProjectSession, type ProjectMessageDeps } from "./project/messages"
@@ -1823,12 +1824,25 @@ export class AgentManagerProvider implements Disposable {
     })
   }
 
-  public persistSession(id: string, directory: string): Promise<void> {
+  public persistSession(id: string, directory: string, info?: Session): Promise<void> {
     return persistCreatedSession(id, directory, {
       contexts: this.contexts,
       ready: (ctx) => initContextState(ctx, (...args) => this.log(...args), { warm: false }),
       routes: this.host.projectRoutes?.(),
-      push: (ctx) => this.pushState(ctx),
+      info,
+      push: (ctx) => {
+        const panel = this.panel
+        if (!panel) return
+        const placement = resolvePlacement(ctx, id)
+        if (placement && ctx.peekState()?.getSession(id)) {
+          panel.sessions.setSessionDirectory(id, placement.directory)
+          panel.sessions.trackSession(id)
+        }
+        this.pushState(ctx)
+        if (info) {
+          this.postToWebview({ type: "agentManager.projectSessions", projectId: ctx.id, sessions: [...ctx.sessions()] })
+        }
+      },
     })
   }
 

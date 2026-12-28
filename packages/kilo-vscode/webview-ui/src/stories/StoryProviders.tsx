@@ -48,6 +48,7 @@ import type {
   KilocodeNotification,
   PermissionRequest,
   ProviderAuthState,
+  SettingsConfigBinding,
   SessionCloseReason,
   QuestionRequest,
   SuggestionRequest,
@@ -364,6 +365,18 @@ const ConfigWrapper: ParentComponent<{
     const [project, setProject] = createSignal(props.projectConfig ?? props.config)
     const [settings, setSettings] = createSignal<Record<string, unknown>>({})
     const [dirty, setDirty] = createSignal(false)
+    const binding = (scope: SettingsConfigBinding["scope"], raw: Config): SettingsConfigBinding => ({
+      id: `story-${scope}`,
+      scope,
+      target: {
+        scope,
+        path: `/storybook/${scope}/kilo.jsonc`,
+        revision: "story",
+        exists: true,
+        writable: true,
+        raw: { ...raw },
+      },
+    })
     const features = createMemo(() => {
       const config = cfg() as Config & {
         plugin?: readonly PluginSpec[] | null
@@ -382,6 +395,10 @@ const ConfigWrapper: ParentComponent<{
       globalConfig: createMemo(() => (scoped ? global() : cfg())),
       globalDraft: () => ({}),
       projectConfig: createMemo(() => (scoped ? project() : cfg())),
+      configBindings: () => ({
+        global: binding("global", props.globalConfig ?? props.config ?? {}),
+        ...(props.projectConfig !== undefined && { project: binding("project", props.projectConfig) }),
+      }),
       collections: () => ({}),
       settings,
       shortcuts: () => ({ bindings: {}, selection: false }),

@@ -7,11 +7,12 @@ import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
+import { Profile } from "@opencode-ai/core/kilocode/profile"
 import { Agent } from "@/agent/agent"
 import * as MCP from "@/mcp"
 import { BackgroundJob } from "@/background/job"
 import { Command } from "@/command"
-import type { Config } from "@/config/config"
+import { Config } from "@/config/config"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Permission } from "@/permission"
 import { Question } from "@/question"
@@ -48,6 +49,7 @@ const it = testEffect(
       MCP.node,
       BackgroundJob.node,
       Command.node,
+      Config.node,
       EventV2Bridge.node,
       Permission.node,
       Question.node,
@@ -83,7 +85,7 @@ const setup = Effect.fnUntraced(function* (cfg: Partial<Config.Info> = {}) {
     limit: { context: 100000, output: 10000 },
   }
   yield* fs.writeWithDirs(
-    path.join(instance.directory, "opencode.json"),
+    path.join(instance.directory, ...(Profile.enabled ? [Profile.dir(), "kilo.json"] : ["opencode.json"])),
     JSON.stringify({
       model: "test/test-model",
       small_model: "test/test-model",
@@ -168,6 +170,41 @@ for (const status of ["complete", "blocked"] as const) {
       yield* run.command("clear")
       expect(yield* run.metadata).toEqual(retained)
     }),
+  )
+}
+
+for (const [approved, command, status, reason] of [
+  [false, "exit 0", "blocked", "hook_trusted_projects"],
+  [true, "exit 1", "blocked", "Required local check failed (exit 1)"],
+  [true, "exit 0", "complete", "Required local checks passed"],
+] as const) {
+  it.instance(
+    `settles a Goal as ${status} with an ${approved ? "approved" : "unapproved"} local check (${command})`,
+    Effect.gen(function* () {
+      if (approved) {
+        const { directory } = yield* TestInstance
+        const config = yield* Config.Service
+        yield* Effect.acquireRelease(
+          config.updateGlobal({ hook_trusted_projects: [directory] }, { dispose: false }),
+          () => config.updateGlobal({ hook_trusted_projects: [] }, { dispose: false }),
+        )
+      }
+      const run = yield* setup({
+        hooks: { GoalComplete: [{ hooks: [{ type: "command", command }] }] },
+      })
+      yield* run.llm.push(
+        reply().tool("goal_report", { status: "complete", reason: "Work finished." }),
+        reply().text("Final report").stop(),
+      )
+      yield* run.command(objective)
+      yield* run.paused
+      expect(GoalState.read(yield* run.metadata)).toMatchObject({
+        status,
+        active: false,
+        reason: expect.stringContaining(reason),
+      })
+    }),
+    30000,
   )
 }
 

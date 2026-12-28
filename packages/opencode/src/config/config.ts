@@ -24,11 +24,12 @@ import { isRecord } from "@/util/record"
 import type { ConsoleState } from "@opencode-ai/core/v1/config/console-state"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { InstanceState } from "@/effect/instance-state"
-import { Context, Duration, Effect, Fiber, Layer, Option, Schema } from "effect"
+import { Context, Duration, Effect, Fiber, Layer, Option, Schema, ScopedCache } from "effect" // kilocode_change - invalidate config caches without unloading instances
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { containsPath, type InstanceContext } from "../project/instance-context"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
+import * as HookConfig from "@/kilocode/hooks/config" // kilocode_change
 import { RemoteAuthError } from "@opencode-ai/core/v1/config/error"
 import { ConfigPermissionV1 } from "@opencode-ai/core/v1/config/permission"
 import { ConfigPluginV1 } from "@opencode-ai/core/v1/config/plugin"
@@ -194,7 +195,7 @@ export interface Interface {
     options?: { dispose?: boolean },
   ) => Effect.Effect<{ info: Info; changed: boolean }>
   // kilocode_change end
-  readonly invalidate: () => Effect.Effect<void>
+  readonly invalidate: (options?: { global?: boolean }) => Effect.Effect<void> // kilocode_change
   readonly directories: () => Effect.Effect<string[]>
   readonly waitForDependencies: () => Effect.Effect<void>
   readonly warnings: () => Effect.Effect<Warning[]> // kilocode_change
@@ -623,6 +624,7 @@ const layer = Layer.effect(
         const authEnv: Record<string, string> = {}
         const consoleManagedProviders = new Set<string>()
         let activeOrgName: string | undefined
+        let hookProjects: Info["hook_trusted_projects"] // kilocode_change
 
         const pluginScopeForSource = Effect.fnUntraced(function* (source: string) {
           if (source.startsWith("http://") || source.startsWith("https://")) return "global"
@@ -672,10 +674,27 @@ const layer = Layer.effect(
           next: Info,
           kind?: ConfigPlugin.Scope,
           sourceTrusted?: boolean,
+          hookRoot?: string,
         ) {
           const scope = kind ?? (yield* pluginScopeForSource(source))
           const trusted = sourceTrusted ?? scope === "global"
-          const scoped = KilocodeConfig.scopeIndexing(SandboxConfig.scope(next, scope), scope)
+          const {
+            hooks,
+            hook_trusted_projects: projects,
+            ...scoped
+          } = KilocodeConfig.scopeIndexing(SandboxConfig.scope(next, scope), scope)
+          if (source === Global.Path.config) hookProjects = projects
+          if (hooks && (source === Global.Path.config || scope === "local")) {
+            if (HookConfig.allowed(source, Global.Path.config, projectRoot, hookProjects, hookRoot))
+              result.hooks = HookConfig.merge(result.hooks, hooks)
+            else if (path.isAbsolute(source) && Object.values(hooks).some((groups) => groups?.some((group) => group.hooks.length)))
+              warnings.push({
+                path: source,
+                message: hooks.GoalComplete?.some((group) => group.hooks.length > 0)
+                  ? HookConfig.goalApproval
+                  : "Project hooks are disabled. Approve the project root in hook_trusted_projects in your personal configuration.",
+              })
+          }
           result = mergeConfigConcatArrays(result, scoped, trusted) // kilocode_change
           if (scoped.agent) configuredAgents = mergeDeep(configuredAgents, scoped.agent)
           if (next.instructions?.length) {
@@ -867,7 +886,7 @@ const layer = Layer.effect(
                 }),
               )
               plugins.push(...(next.plugin ?? []))
-              yield* merge(source, next, dirScope, dirTrusted)
+              yield* merge(source, next, dirScope, dirTrusted, primarySet.has(dir) ? path.dirname(dir) : undefined)
               result.agent ??= {}
               result.mode ??= {}
               result.plugin ??= []
@@ -1159,9 +1178,11 @@ const layer = Layer.effect(
     })
     // kilocode_change end
 
-    const invalidate = Effect.fn("Config.invalidate")(function* () {
-      yield* invalidateGlobal
-      yield* InstanceState.invalidate(state).pipe(Effect.catchCause(() => Effect.void)) // kilocode_change
+    const invalidate = Effect.fn("Config.invalidate")(function* (options?: { global?: boolean }) {
+      // kilocode_change start - refresh cached config across directories, not instance lifetimes
+      if (options?.global !== false) yield* invalidateGlobal
+      yield* ScopedCache.invalidateAll(state.cache)
+      // kilocode_change end
     })
 
     // kilocode_change start - add dispose option to skip Instance.disposeAll for permission-only changes
@@ -1211,8 +1232,7 @@ const layer = Layer.effect(
 
       // kilocode_change start - skip dispose when caller opts out
       if (!dispose) {
-        yield* invalidateGlobal
-        yield* InstanceState.invalidate(state).pipe(Effect.catchCause(() => Effect.void))
+        if (changed) yield* invalidate()
         yield* Effect.sync(() =>
           GlobalBus.emit("event", {
             directory: "global",

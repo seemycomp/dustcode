@@ -25,7 +25,12 @@ const Content = () => {
   const [project, setProject] = createSignal(host.KILO_SETTINGS?.projectId)
   const [migration, setMigration] = createSignal(false)
   const [profile, setProfile] = createSignal(false)
+  const [search, setSearch] = createSignal(0)
   const unsubscribe = vscode.onMessage((message) => {
+    if (message.type === "action" && message.action === "focusSettingsSearch") {
+      setSearch((value) => value + 1)
+      return
+    }
     if (message.type !== "navigate") return
     if (message.view === "profile") {
       setProfile(true)
@@ -66,6 +71,7 @@ const Content = () => {
             <Match when={!profile()}>
               <Settings
                 tab={tab()}
+                searchRequest={search()}
                 subtab={subtab()}
                 focus={focus()}
                 agentManagerProjectId={project()}

@@ -261,8 +261,9 @@ it.each(["handleCreateSession", "resolveSession"])(
         nativeSessionTab: { restore: false },
         disableViewedRegistration: true,
         rootDirectory: () => root,
-        persistSession: async (id, directory) => {
+        persistSession: async (id, directory, session) => {
           expect(directory).toBe(root)
+          expect(session).toMatchObject({ id, directory: root })
           state.addSession(id, null)
           await state.flush()
         },

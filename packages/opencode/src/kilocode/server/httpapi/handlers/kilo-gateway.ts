@@ -36,8 +36,7 @@ import { organization as catalogOrganization } from "@/kilocode/provider/catalog
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Storage } from "@/storage/storage"
 import { Instance } from "@/kilocode/instance"
-import { InstanceStore } from "@/project/instance-store"
-import { ModelCache } from "@/provider/model-cache"
+import { invalidatePresence, refreshProviderAuth } from "@/kilocode/server/provider-auth-lifecycle"
 import { InstanceHttpApi } from "@/server/routes/instance/httpapi/api"
 import { AudioTranscriptionsBody, CloudSessionImportError, EditBody, FimBody } from "../groups/kilo-gateway"
 
@@ -56,8 +55,6 @@ export const kiloGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "kilo",
   Effect.gen(function* () {
     const auth = yield* Auth.Service
     const config = yield* Config.Service
-    const store = yield* InstanceStore.Service
-    const cache = yield* ModelCache.Service
     const events = yield* EventV2Bridge.Service
     const database = yield* Database.Service
     const storage = yield* Storage.Service
@@ -353,9 +350,9 @@ export const kiloGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "kilo",
         })
         .pipe(Effect.mapError(() => new HttpApiError.Unauthorized({})))
 
-      yield* cache.clear("kilo")
       clearModesCache()
-      yield* store.disposeAll().pipe(Effect.mapError(() => new HttpApiError.Unauthorized({})))
+      yield* invalidatePresence()
+      yield* refreshProviderAuth("kilo")
       return true
     })
 

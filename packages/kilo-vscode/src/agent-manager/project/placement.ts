@@ -1,5 +1,5 @@
 import type { ProjectContext } from "./context"
-import { samePath } from "./paths"
+import { canonicalizePath, samePath } from "./paths"
 
 /** A stored Local assignment must not be confused with absence of an assignment. */
 export function resolvePlacement(ctx: ProjectContext, id: string, directory?: string) {
@@ -11,7 +11,8 @@ export function resolvePlacement(ctx: ProjectContext, id: string, directory?: st
     return wt?.path ? { worktreeId: wt.id, directory: wt.path } : undefined
   }
   if (!directory) return
-  if (samePath(ctx.root, directory)) return { worktreeId: null, directory: ctx.root }
-  const wt = state?.getWorktrees().find((wt) => wt.path && samePath(wt.path, directory))
+  const dir = canonicalizePath(directory)
+  if (samePath(ctx.root, directory) || samePath(ctx.root, dir)) return { worktreeId: null, directory: ctx.root }
+  const wt = state?.getWorktrees().find((wt) => wt.path && (samePath(wt.path, directory) || samePath(wt.path, dir)))
   if (wt) return { worktreeId: wt.id, directory: wt.path }
 }

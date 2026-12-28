@@ -1,12 +1,13 @@
 import { describe, expect, it } from "bun:test"
 import { createCatalogRetry } from "../../src/kilo-provider/catalog-retry"
 
-function setup() {
+function setup(limit?: number) {
   const pending: Array<{ run: () => void; ms: number; cancelled: boolean }> = []
   let refreshes = 0
   const retry = createCatalogRetry({
     refresh: () => refreshes++,
     delays: [10, 20, 40],
+    limit,
     schedule: (run, ms) => {
       const entry = { run, ms, cancelled: false }
       pending.push(entry)
@@ -45,6 +46,17 @@ describe("createCatalogRetry", () => {
     state.retry.update(true)
     state.retry.update(true)
     expect(state.pending).toHaveLength(1)
+  })
+
+  it("reports when automatic retries are exhausted and resets for a manual retry", () => {
+    const state = setup(1)
+    expect(state.retry.update(true)).toBe(true)
+    state.fire()
+    expect(state.retry.update(true)).toBe(false)
+    expect(state.pending).toHaveLength(1)
+    state.retry.update(false)
+    expect(state.retry.update(true)).toBe(true)
+    expect(state.pending.map((entry) => entry.ms)).toEqual([10, 10])
   })
 
   it("cancels and resets once the catalog recovers", () => {

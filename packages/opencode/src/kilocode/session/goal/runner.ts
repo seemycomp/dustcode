@@ -16,6 +16,7 @@ import type { CommandInput, PromptInput } from "@/session/prompt"
 import { SessionRunState } from "@/session/run-state"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Suggestion } from "@/kilocode/suggestion"
+import type { Result as HookResult } from "@/kilocode/hooks"
 import { KiloSessionControl } from "../control"
 import { GoalState } from "./state"
 import { GoalLink } from "./link"
@@ -210,6 +211,7 @@ export namespace Goal {
     create: (input: PromptInput) => Effect.Effect<Effect.Effect<SessionV1.WithParts>>
     prompt: (input: PromptInput, ticket: KiloSessionControl.Ticket) => Effect.Effect<SessionV1.WithParts, unknown>
     cancel: (id: SessionID, preserve?: boolean) => Effect.Effect<void>
+    check: (id: SessionID) => Effect.Effect<HookResult>
     control: {
       begin: (
         id: SessionID,
@@ -495,11 +497,21 @@ export namespace Goal {
               if (fire) return fire
               const report = cycle.report()
               if (report && result.info.finish === "stop") {
+                const check =
+                  report.status === "complete"
+                    ? yield* ops.check(input.id).pipe(Effect.raceFirst(input.cancelled))
+                    : undefined
                 const late = queued()
                 if (late) return late
+                if (check?.block) {
+                  yield* settle("blocked", check.block)
+                  return { run: false }
+                }
                 yield* settle(
                   report.status,
-                  `Reported by the working model, not independently verified: ${report.reason}`,
+                  check?.checked
+                    ? `Required local checks passed. Reported by the working model: ${report.reason}`
+                    : `Reported by the working model, not independently verified: ${report.reason}`,
                 )
                 return { run: false }
               }

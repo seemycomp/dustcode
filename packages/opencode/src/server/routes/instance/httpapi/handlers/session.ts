@@ -17,6 +17,7 @@ import { Session } from "@/session/session"
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { Blocked as HookBlocked } from "@/kilocode/hooks" // kilocode_change
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
 import { SessionStatus } from "@/session/status"
@@ -253,6 +254,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
     // kilocode_change end
 
+    // kilocode_change start - expose command hook rejections as readable request errors
+    const hookError = Effect.catchDefect((error) =>
+      error instanceof HookBlocked
+        ? Effect.fail(new InvalidRequestError({ message: error.message, kind: "hook" }))
+        : Effect.die(error),
+    )
+    // kilocode_change end
+
     const init = Effect.fn("SessionHttpApi.init")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof InitPayload.Type
@@ -266,7 +275,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           command: Command.Default.INIT,
           arguments: "",
         })
-        .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+        // kilocode_change start
+        .pipe(
+          Effect.mapError(() => new HttpApiError.BadRequest({})),
+          hookError,
+        )
+      // kilocode_change end
       return true
     })
 
@@ -336,6 +350,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           // kilocode_change start - reject only typed user image validation defects as request errors
           Effect.catchCause((cause) => {
             const error = Cause.squash(cause)
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
             if (
               error instanceof Image.InvalidDataUrlError ||
               error instanceof Image.DecodeError ||
@@ -344,6 +359,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
               return Effect.fail(new InvalidRequestError({ message: error.message, kind: "attachment" })) // kilocode_change - carry a readable message instead of an empty BadRequest
             return Effect.die(error)
           }),
+          hookError,
           // kilocode_change end
         )
       return HttpServerResponse.stream(Stream.make(JSON.stringify(message)).pipe(Stream.encodeText), {
@@ -382,7 +398,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
                 sessionID: ctx.params.sessionID,
                 error: busy
                   ? new NamedError.Unknown({ message: busyMessage }).toObject()
-                  : new NamedError.Unknown({ message: imageError?.message ?? Cause.pretty(cause) }).toObject(),
+                  : new NamedError.Unknown({
+                      message:
+                        error instanceof HookBlocked ? error.message : (imageError?.message ?? Cause.pretty(cause)),
+                    }).toObject(),
               })
               // kilocode_change end
             })
@@ -397,9 +416,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof CommandPayload.Type
     }) {
       yield* requireSession(ctx.params.sessionID)
-      return yield* promptSvc
-        .command({ ...ctx.payload, sessionID: ctx.params.sessionID })
-        .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+      // kilocode_change start
+      return yield* promptSvc.command({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
+        Effect.mapError(() => new HttpApiError.BadRequest({})),
+        hookError,
+      )
+      // kilocode_change end
     })
 
     const shell = Effect.fn("SessionHttpApi.shell")(function* (ctx: {

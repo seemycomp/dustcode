@@ -10,10 +10,9 @@ import { KilocodeModelState } from "@/kilocode/config/model-state"
 import { ConfigRules } from "@/kilocode/server/routes/config-rules"
 import { KilocodeKeybinds } from "@/kilocode/tui/keybinds"
 import { KilocodeTuiConfig } from "@/kilocode/tui/config"
-import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { Event } from "@/server/event"
 import { InstanceHttpApi } from "@/server/routes/instance/httpapi/api"
-import { markInstanceForDisposal } from "@/server/routes/instance/httpapi/lifecycle"
+import * as ModelsRefresh from "@opencode-ai/core/kilocode/models-refresh"
 import { Effect, Option } from "effect"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
@@ -142,42 +141,19 @@ export const configConsoleHandlers = HttpApiBuilder.group(InstanceHttpApi, "conf
           new ConfigOverlayConflictError({ code: result.code, message: result.message, target: result.target }),
         )
       }
-      const hot = body.scope === "global" && Object.keys(patch).every((key) => key === "console")
-      if (body.scope === "global") {
-        yield* config.invalidate()
-        if (result.changed) {
-          yield* Effect.sync(() =>
-            GlobalBus.emit("event", {
-              directory: "global",
-              payload: {
-                type: Event.ConfigUpdated.type,
-                properties: { sandbox: result.sandboxChanged },
-              },
-            }),
-          ).pipe(Effect.catchCause(() => Effect.void))
+      if (result.changed) {
+        yield* config.invalidate({ global: body.scope === "global" })
+        if (["provider", "enabled_providers", "disabled_providers"].some((key) => Object.hasOwn(patch, key))) {
+          yield* ModelsRefresh.notify()
         }
-      } else {
-        yield* config.update({})
-        if (result.sandboxChanged) {
-          yield* Effect.sync(() =>
-            GlobalBus.emit("event", {
-              directory: instance.directory,
-              payload: {
-                type: Event.ConfigUpdated.type,
-                properties: { sandbox: true },
-              },
-            }),
-          ).pipe(Effect.catchCause(() => Effect.void))
-        }
-        yield* markInstanceForDisposal(instance)
+        yield* Effect.sync(() =>
+          GlobalBus.emit("event", {
+            directory: body.scope === "global" ? "global" : instance.directory,
+            payload: { type: Event.ConfigUpdated.type, properties: { sandbox: result.sandboxChanged } },
+          }),
+        ).pipe(Effect.catchCause(() => Effect.void))
       }
-      const output = yield* overlay({ query: { scope: body.scope } })
-      if (body.scope === "global" && result.changed && !hot) {
-        yield* disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }).pipe(
-          Effect.catchCause(() => Effect.void),
-        )
-      }
-      return output
+      return yield* overlay({ query: { scope: body.scope } })
     })
 
     const sources = Effect.fn("ConfigConsoleHttpApi.sources")(function* () {

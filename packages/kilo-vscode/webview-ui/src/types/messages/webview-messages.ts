@@ -1438,6 +1438,10 @@ export interface ReloadRequest {
   type: "reload"
 }
 
+export interface RefreshSettingsRequest {
+  type: "refreshSettings"
+}
+
 // Open a sub-agent session in a read-only editor panel
 export interface OpenSubAgentViewerRequest {
   type: "openSubAgentViewer"
@@ -2073,6 +2077,7 @@ export type WebviewMessage =
   | DiffVirtualSetDiffStyleRequest
   | RetryConnectionRequest
   | ReloadRequest
+  | RefreshSettingsRequest
   | OpenSubAgentViewerRequest
   | PreviewImageRequest
   | SaveImageRequest

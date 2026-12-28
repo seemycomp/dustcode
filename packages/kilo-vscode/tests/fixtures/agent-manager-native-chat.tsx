@@ -10,7 +10,10 @@ import type {
 } from "../../webview-ui/src/types/messages"
 import "@kilocode/kilo-ui/styles"
 
-applyKiloTheme("kilo-vscode", applyVscodeTheme(new URLSearchParams(location.search).get("theme") ?? "dark-modern"))
+const params = new URLSearchParams(location.search)
+applyKiloTheme("kilo-vscode", applyVscodeTheme(params.get("theme") ?? "dark-modern"))
+if (params.has("compact")) document.body.dataset.agentManagerPresentation = "sidebar"
+const empty = params.has("empty-main")
 const projects: AgentProjectSnapshot[] = ["a", "b"].map((id) => ({
   id,
   root: `/repos/${id}`,
@@ -39,7 +42,7 @@ const states: Record<string, AgentManagerStateMessage> = Object.fromEntries(
         },
       ],
       sessions: [
-        { id: `${id}-local`, worktreeId: null, createdAt: "2026-11-01T00:00:00Z" },
+        ...(empty ? [] : [{ id: `${id}-local`, worktreeId: null, createdAt: "2026-11-01T00:00:00Z" }]),
         { id: `${id}-worktree`, worktreeId: "w", createdAt: "2026-11-01T00:00:00Z" },
       ],
       sections: [],
@@ -56,9 +59,9 @@ const sessions = (id: string) =>
     parentID: null,
     updatedAt: "2026-11-01T00:00:00Z",
   }))
-let saved: unknown = { projects: { a: { localSessionIDs: ["a-local"] } } }
+let saved: unknown = empty ? {} : { projects: { a: { localSessionIDs: ["a-local"] } } }
 let active = "a"
-let ready = !new URL(window.location.href).searchParams.has("cold")
+let ready = !params.has("cold")
 const catalog = () => {
   post({ type: "agentManager.projects", projects: [...projects] })
   for (const state of Object.values(states)) post(state)

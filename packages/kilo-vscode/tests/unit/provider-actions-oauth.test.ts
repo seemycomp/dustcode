@@ -24,7 +24,6 @@ function createCtx() {
     postMessage: (message: unknown) => posts.push(message),
     getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
     workspaceDir: "/tmp",
-    disposeGlobal: async () => {},
     fetchAndSendProviders: async () => {},
   }
 

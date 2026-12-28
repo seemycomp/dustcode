@@ -9,10 +9,7 @@ import { Auth } from "@/auth" // kilocode_change
 import { organization, recommend } from "@/kilocode/provider/catalog" // kilocode_change
 import { ModelV2 } from "@opencode-ai/core/model" // kilocode_change
 import { Option } from "effect" // kilocode_change
-import {
-  disposeAllInstancesAfterProviderAuthCallback,
-  invalidatePresence,
-} from "@/kilocode/server/provider-auth-lifecycle" // kilocode_change
+import { invalidatePresence, refreshProviderAuth } from "@/kilocode/server/provider-auth-lifecycle" // kilocode_change
 import { providerMetadata } from "@/kilocode/provider/metadata" // kilocode_change
 import { filterPromptTrainingModels } from "@/kilocode/provider/model-filter" // kilocode_change
 import { overlay as overlayAnacondaDesktop } from "@/kilocode/anaconda-desktop/provider" // kilocode_change
@@ -184,10 +181,10 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
           code: ctx.payload.code,
         }),
       )
-      // kilocode_change start - drop old-user presence before instance disposal on Kilo OAuth callback
+      // kilocode_change start - refresh authentication without unloading active instances
       if (ctx.params.providerID === "kilo") yield* invalidatePresence()
+      yield* refreshProviderAuth(ctx.params.providerID)
       // kilocode_change end
-      yield* disposeAllInstancesAfterProviderAuthCallback() // kilocode_change
       return true
     })
 

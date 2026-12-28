@@ -338,13 +338,47 @@ function App() {
         )
       }
       messages.at(-1)!.time = { created: 3_050, completed: 6_000 }
+      const previous = messages.at(-1)!
+      const continued = location.search.includes("after-compaction")
+      if (continued) {
+        messages.push(
+          { id: "auto-compact", sessionID: sid, role: "user", time: { created: 6_010 } },
+          {
+            ...previous,
+            id: "auto-summary",
+            parentID: "auto-compact",
+            summary: true,
+            finish: "stop",
+            time: { created: 6_020, completed: 6_050 },
+          },
+          { id: "auto-resume", sessionID: sid, role: "user", time: { created: 6_060 } },
+        )
+        parts["auto-compact"] = [{ id: "compact-request", messageID: "auto-compact", type: "compaction", auto: true }]
+        parts["auto-summary"] = [
+          { id: "context-summary", messageID: "auto-summary", type: "text", text: "Condensed context" },
+        ]
+        parts["auto-resume"] = [
+          {
+            id: "resume-message",
+            messageID: "auto-resume",
+            type: "text",
+            text: "Continue",
+            synthetic: true,
+            metadata: { compaction_continue: true },
+          },
+        ]
+      }
       messages.push({
-        ...messages.at(-1)!,
+        ...previous,
         id: "final-answer",
+        parentID: continued ? "auto-resume" : previous.parentID,
         finish: undefined,
         time: { created: 6_100 },
       })
       parts["final-answer"] = [
+        ...(continued
+          ? [{ id: "last-progress", messageID: "final-answer", type: "text" as const, text: "Wrapping up the work." }]
+          : []),
         {
           id: "final-text",
           messageID: "final-answer",
@@ -365,6 +399,13 @@ function App() {
       const index = messages.findIndex((msg) => msg.id === "assistant-30")
       messages[index] = { ...messages.at(index)!, finish: "stop", time: { created: 3_050, completed: 7_000 } }
       refresh((value) => value + 1)
+    }
+    if (location.search.includes("after-compaction") && next.type === "idle") {
+      const index = messages.findIndex((msg) => msg.id === "final-answer")
+      if (index >= 0) {
+        messages[index] = { ...messages.at(index)!, finish: "stop", time: { created: 6_100, completed: 7_000 } }
+        refresh((value) => value + 1)
+      }
     }
     update((prev) => ({ ...prev, ...next }))
   }

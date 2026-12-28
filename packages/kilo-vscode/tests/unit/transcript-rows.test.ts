@@ -200,6 +200,64 @@ describe("transcriptRows", () => {
     expect(rows.filter((row) => row.type === "assistant" && row.process)).toHaveLength(2)
   })
 
+  it("folds work across an automatic compaction and its internal continuation", () => {
+    const messages = [
+      user("u1", { time: { created: 1_000 } }),
+      assistant("a1", "u1", { finish: "tool-calls", time: { created: 1_100, completed: 2_000 } }),
+      user("compact"),
+      assistant("summary", "compact", { summary: true, finish: "stop", time: { created: 2_100, completed: 3_000 } }),
+      user("resume"),
+      assistant("a2", "resume", { finish: "stop", time: { created: 3_100, completed: 5_000 } }),
+    ]
+    const parts = lookup({
+      u1: [part("prompt", "u1")],
+      a1: [tool("read", "a1"), part("progress", "a1"), tool("grep", "a1")],
+      compact: [{ id: "marker", messageID: "compact", type: "compaction", auto: true }],
+      summary: [part("context summary", "summary")],
+      resume: [{ ...part("continuation", "resume"), synthetic: true, metadata: { compaction_continue: true } }],
+      a2: [tool("shell", "a2"), part("answer", "a2")],
+    })
+    const turns = messageTurns(messages, undefined, (msg) => parts(msg.id))
+    const rows = transcriptRows(turns, parts, { size: 1 })
+
+    expect(disclosedRows(rows, new Set())).toMatchObject([
+      { type: "user", turn: "u1" },
+      { type: "work", turn: "u1", timing: { durationMs: 4_000 } },
+      { type: "assistant", turn: "u1", copy: "answer", parts: [{ id: "answer" }] },
+    ])
+    expect(
+      rows.filter((row) => row.type === "assistant" && row.process).flatMap((row) => row.parts.map((p) => p.id)),
+    ).toEqual(["read", "progress", "grep", "context summary", "shell"])
+    expect(disclosedRows(rows, new Set(["session:u1"]))).toEqual(rows)
+  })
+
+  it("does not merge a later background result into a turn that already answered", () => {
+    const time = { created: 2, completed: 10 }
+    const turns = messageTurns([
+      user("u1"),
+      assistant("a1", "u1", { finish: "stop", time }),
+      user("result"),
+      assistant("a2", "result", { finish: "stop", time }),
+    ])
+    const rows = transcriptRows(
+      turns,
+      lookup({
+        u1: [part("prompt", "u1")],
+        a1: [tool("start", "a1"), part("answer", "a1")],
+        result: [{ ...part("result", "result"), synthetic: true, metadata: { background: true } }],
+        a2: [tool("review", "a2"), part("follow-up", "a2")],
+      }),
+    )
+
+    expect(disclosedRows(rows, new Set()).map((row) => [row.turn, row.type])).toEqual([
+      ["u1", "user"],
+      ["u1", "work"],
+      ["u1", "assistant"],
+      ["result", "work"],
+      ["result", "assistant"],
+    ])
+  })
+
   it("collapses read and grep work as soon as an explicitly final answer starts streaming", () => {
     const turns = messageTurns([
       user("u1", { time: { created: 1_000 } }),
@@ -266,20 +324,25 @@ describe("transcriptRows", () => {
     }
   })
 
-  it("keeps every streamed final text part outside work and commentary in the same message", () => {
-    const turns = messageTurns([user("u1"), assistant("a1", "u1")])
+  it("keeps every final text part outside work and commentary both while streaming and after completion", () => {
     const answers: Part[] = ["first", "second"].map((id) => ({
       ...part(id, "a1"),
       time: { start: 10 },
       metadata: { openai: { phase: "final_answer" } },
     }))
-    const rows = transcriptRows(turns, lookup({ a1: [tool("read", "a1"), part("commentary", "a1"), ...answers] }), {
-      live: new Set(["u1"]),
-      size: 1,
-    })
-    expect(disclosedRows(rows, new Set()).flatMap((row) => (row.type === "assistant" ? row.parts : []))).toEqual(
-      answers,
-    )
+    for (const live of [true, false]) {
+      const turns = messageTurns([
+        user("u1"),
+        assistant("a1", "u1", live ? {} : { finish: "stop", time: { created: 2, completed: 20 } }),
+      ])
+      const rows = transcriptRows(turns, lookup({ a1: [tool("read", "a1"), part("commentary", "a1"), ...answers] }), {
+        live: new Set(live ? ["u1"] : []),
+        size: 1,
+      })
+      expect(disclosedRows(rows, new Set()).flatMap((row) => (row.type === "assistant" ? row.parts : []))).toEqual(
+        answers,
+      )
+    }
   })
 
   it("does not collapse live, failed, interrupted, partial, or answer-only turns", () => {

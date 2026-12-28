@@ -4,6 +4,7 @@ import { resolvePanelProjectDirectory } from "./project-directory"
 import type { KiloConnectionService } from "./services/cli-backend"
 import type { RemoteStatusService } from "./services/RemoteStatusService"
 import type { AgentManagerSettingsHandler } from "./kilo-provider/options"
+import { ensureServerCwd } from "./services/cli-backend/server-utils"
 
 type PanelView = "settings" | "profile" | "indexing"
 
@@ -41,14 +42,17 @@ export class SettingsEditorProvider implements vscode.Disposable {
     private readonly agentManagerSettings?: AgentManagerSettingsHandler,
   ) {}
 
-  private getProjectDirectory(projectId?: string): string | null {
-    if (projectId) return this.agentManagerSettings?.projectDirectory(projectId) ?? null
+  private getProjectDirectory(view: PanelView, projectId?: string): string | null {
     const editor = vscode.window.activeTextEditor
     const active =
       editor?.document.uri.scheme === "file"
         ? vscode.workspace.getWorkspaceFolder(editor.document.uri)?.uri.fsPath
         : undefined
-    return resolvePanelProjectDirectory(active, vscode.workspace.workspaceFolders)
+    const directory = projectId
+      ? (this.agentManagerSettings?.projectDirectory(projectId) ?? null)
+      : resolvePanelProjectDirectory(active, vscode.workspace.workspaceFolders)
+    if (view === "settings" && directory === null) ensureServerCwd(this.context.globalStorageUri.fsPath)
+    return directory
   }
 
   /** Extract the PanelView from a viewType string like "dustcode.settingsPanel". */
@@ -67,7 +71,7 @@ export class SettingsEditorProvider implements vscode.Disposable {
     if (projectId) this.projects.set(view, projectId)
     else this.projects.delete(view)
 
-    const projectDirectory = this.getProjectDirectory(projectId)
+    const projectDirectory = this.getProjectDirectory(view, projectId)
     const existing = this.panels.get(view)
     if (existing) {
       this.providers.get(view)?.setProjectDirectory(projectDirectory)
@@ -115,7 +119,7 @@ export class SettingsEditorProvider implements vscode.Disposable {
       panel.dispose()
       return
     }
-    this.wirePanel(panel, view, this.getProjectDirectory(this.projects.get(view)))
+    this.wirePanel(panel, view, this.getProjectDirectory(view, this.projects.get(view)))
   }
 
   private wirePanel(panel: vscode.WebviewPanel, view: PanelView, projectDirectory: string | null): void {
@@ -134,8 +138,6 @@ export class SettingsEditorProvider implements vscode.Disposable {
     if (this.remoteService) {
       provider.setRemoteService(this.remoteService)
     }
-    provider.resolveWebviewPanel(panel)
-
     // Listen for closePanel from the webview (back button in panel mode)
     const closePanelDisposable = panel.webview.onDidReceiveMessage((msg) => {
       if (msg.type === "closePanel") {
@@ -184,6 +186,7 @@ export class SettingsEditorProvider implements vscode.Disposable {
       this.focuses.delete(view)
       this.projects.delete(view)
     })
+    provider.resolveWebviewPanel(panel)
   }
 
   setRemoteService(service: RemoteStatusService): void {

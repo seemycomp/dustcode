@@ -210,8 +210,52 @@ function finalAnswer(part: Part) {
   if (!metadata || typeof metadata !== "object") return false
   if (metadata.phase === "final_answer") return true
   return Object.values(metadata).some(
-    (value) => value && typeof value === "object" && !Array.isArray(value) && "phase" in value && value.phase === "final_answer",
+    (value) =>
+      value && typeof value === "object" && !Array.isArray(value) && "phase" in value && value.phase === "final_answer",
   )
+}
+
+function continuation(turn: MessageTurn, next: Part[], parts: (id: string) => Part[]) {
+  const auto = (parts: Part[]) => parts.some((part) => part.type === "compaction" && part.auto)
+  const last = turn.assistant.at(-1)
+  if (last?.error) return false
+  if (userContent(next)) return false
+  const internal = next.find((part) => part.type === "text" && part.synthetic === true)
+  if (auto(parts(turn.user.id))) {
+    return internal?.type === "text" && internal.metadata?.background !== true
+  }
+  if (!auto(next) && (!internal || !last)) return false
+  if (!last?.finish || last.finish === "tool-calls" || last.finish === "unknown") return true
+  // Some providers mark a step that hands off to tools as "stop".
+  return (
+    last.finish === "stop" &&
+    parts(last.id).findLast(
+      (part) => part.type === "tool" || (part.type === "text" && !part.synthetic && part.text.trim()),
+    )?.type === "tool"
+  )
+}
+
+// A visible prompt can span several backend turns when the agent resumes by itself.
+function* workTurns(turns: MessageTurn[], parts: (id: string) => Part[], queued?: ReadonlySet<string>) {
+  let group: MessageTurn[] = []
+  for (const turn of turns) {
+    const prev = group.at(-1)
+    if (
+      prev &&
+      !prev.partial &&
+      !turn.partial &&
+      prev.user.sessionID === turn.user.sessionID &&
+      !queued?.has(prev.id) &&
+      !queued?.has(turn.id) &&
+      continuation(prev, parts(turn.user.id), parts)
+    ) {
+      group.push(turn)
+      continue
+    }
+    if (group.length) yield group
+    group = [turn]
+  }
+  if (group.length) yield group
 }
 
 export function userContent(parts: Part[]) {
@@ -256,19 +300,22 @@ function conclusion(
   timing: TurnTiming | undefined,
   live: boolean,
   explicit?: Part,
+  compacted?: boolean,
 ) {
-  if (live || !timing || !copied || turn.assistant.some((msg) => msg.error)) return undefined
+  if (live || !timing || !copied) return undefined
   const index = turn.assistant.findIndex((msg) => parts(msg.id).some((part) => part.id === copied))
   const msg = turn.assistant.at(index)
   if (!msg) return undefined
   const visible = parts(msg.id)
   const end = visible.findIndex((part) => part.id === copied)
   const boundary = visible.slice(0, end).findLastIndex((part) => part.type === "tool" || part.type === "reasoning") + 1
+  const content = visible.slice(boundary, end + 1)
   const start =
     explicit ??
-    visible.slice(boundary, end + 1).find((part) => part.type === "text" && !part.synthetic && part.text.trim())
+    content.find(finalAnswer) ??
+    content.find((part) => part.type === "text" && !part.synthetic && part.text.trim())
   if (!start) return undefined
-  const content = (part: Part) => {
+  const renderable = (part: Part) => {
     if (part.type === "tool") {
       return !(
         part.tool === "todowrite" &&
@@ -280,9 +327,13 @@ function conclusion(
     return part.type === "text" && !part.synthetic && !!part.text.trim()
   }
   const prefix = visible.indexOf(start)
-  const work = turn.assistant.some((msg, i) =>
-    i === index ? visible.some((part, j) => (j < prefix || j > end) && content(part)) : parts(msg.id).some(content),
-  )
+  const work =
+    compacted ||
+    turn.assistant.some((msg, i) =>
+      i === index
+        ? visible.some((part, j) => (j < prefix || j > end) && renderable(part))
+        : parts(msg.id).some(renderable),
+    )
   return work ? start.id : undefined
 }
 
@@ -319,26 +370,51 @@ export function transcriptRows(
   const parts = (id: string) => visibleParts(id, getParts(id), opts.revert)
   const terminal = (msg: Message) => !(opts.revert?.partID && msg.id === opts.revert.messageID)
 
-  for (const turn of turns) {
+  for (const group of workTurns(turns, parts, opts.queued)) {
+    const first = group[0]!
+    const entries = group.flatMap((source) => {
+      const card = compactionGroup(source, parts(source.user.id), parts)
+      const messages = source.assistant.filter((msg) => !card?.messages.includes(msg))
+      return [
+        ...(card ? [{ source, message: card.message, card }] : []),
+        ...messages.map((message) => ({ source, message, card: undefined })),
+      ]
+    })
+    const turn = { ...first, assistant: entries.filter((entry) => !entry.card).map((entry) => entry.message) }
     const meta = {
       turn: turn.id,
       partial: turn.partial === true,
       queued: opts.queued?.has(turn.id) === true,
-      live: opts.live?.has(turn.id) === true,
+      live: group.some((turn) => opts.live?.has(turn.id)),
     }
+    const complete = group.every((turn) => turn.assistant.every((msg) => terminal(msg) && !msg.error))
+    const reply = entries.at(-1)
+    const answering = reply && reply.source === group.at(-1) && !reply.card
     const copied = copy(turn.assistant, parts, meta.live)
     // Explicit final-answer metadata lets us fold tools before generation ends,
     // without mistaking streamed progress text for the conclusion.
-    const streamed = finalizing(turn, parts, meta.live)
+    const streamed = finalizing(turn, parts, meta.live && !!answering)
     const anchor = copied ?? streamed?.end.id
-    const timing = turnTiming(
-      turn,
-      opts.revert,
-      streamed?.start.type === "text"
-        ? (streamed.start.time?.start ?? turn.assistant.at(-1)?.time?.created ?? turn.user.time?.created)
-        : undefined,
-    )
-    const final = conclusion(turn, parts, anchor, timing, meta.live && !streamed, streamed?.start)
+    const timing = answering
+      ? turnTiming(
+          turn,
+          opts.revert,
+          streamed?.start.type === "text"
+            ? (streamed.start.time?.start ?? reply.message.time?.created ?? turn.user.time?.created)
+            : undefined,
+        )
+      : undefined
+    const final = complete
+      ? conclusion(
+          turn,
+          parts,
+          anchor,
+          timing,
+          meta.live && !streamed,
+          streamed?.start,
+          entries.some((entry) => entry.card),
+        )
+      : undefined
     const user = turn.partial ? [] : parts(turn.user.id)
 
     if (!turn.partial && userContent(user)) {
@@ -348,35 +424,35 @@ export function transcriptRows(
         key: `${turn.id}:user`,
         message: turn.user,
         parts: user,
-        interrupted: turn.assistant.some((msg) => terminal(msg) && msg.error?.name === "MessageAbortedError"),
-        answered: turn.assistant.length > 0,
+        interrupted: group.some((turn) =>
+          turn.assistant.some((msg) => terminal(msg) && msg.error?.name === "MessageAbortedError"),
+        ),
+        answered: entries.length > 0,
       })
     }
 
     if (final) rows.push({ ...meta, type: "work", key: `${turn.id}:work`, message: turn.user, timing: timing! })
     let process = !!final
     const assistant: TranscriptAssistantRow[] = []
-    const grouped = compactionGroup(turn, user, parts)
-    if (grouped) {
-      assistant.push({
-        ...meta,
-        type: "assistant",
-        key: `${turn.id}:compaction`,
-        message: grouped.message,
-        parts: grouped.parts,
-        copy: copied,
-        process: false,
-        compaction: compaction(grouped.message, meta.live, terminal(grouped.message)),
-      })
-    }
-    for (const msg of turn.assistant) {
-      if (grouped?.messages.includes(msg)) continue
+    for (const { source, message: msg, card } of entries) {
+      if (card) {
+        assistant.push({
+          ...meta,
+          type: "assistant",
+          key: `${source.id}:compaction`,
+          message: card.message,
+          parts: card.parts,
+          process: !!final,
+          compaction: compaction(card.message, opts.live?.has(source.id) === true, terminal(card.message)),
+        })
+        continue
+      }
       const visible = parts(msg.id)
       if (visible.length === 0) {
         assistant.push({
           ...meta,
           type: "assistant",
-          key: `${turn.id}:assistant:${msg.id}:empty`,
+          key: `${source.id}:assistant:${msg.id}:empty`,
           message: msg,
           parts: visible,
           copy: copied,
@@ -389,7 +465,7 @@ export function transcriptRows(
         const row: TranscriptAssistantRow = {
           ...meta,
           type: "assistant",
-          key: `${turn.id}:assistant:${msg.id}:${chunk.at(0)!.id}`,
+          key: `${source.id}:assistant:${msg.id}:${chunk.at(0)!.id}`,
           message: msg,
           parts: chunk,
           copy: copied,
@@ -403,14 +479,19 @@ export function transcriptRows(
     attachTiming(assistant, copied, timing)
     rows.push(...assistant.filter((row) => row.process), ...assistant.filter((row) => !row.process))
 
-    const changes = diffs(turn.user)
-    if (changes.length > 0) {
-      rows.push({ ...meta, type: "diff", key: `${turn.id}:diff`, message: turn.user, diffs: changes })
+    for (const source of group) {
+      const changes = diffs(source.user)
+      if (changes.length > 0) {
+        rows.push({ ...meta, type: "diff", key: `${source.id}:diff`, message: source.user, diffs: changes })
+      }
     }
 
-    const failed = turn.assistant.find(
-      (msg) => terminal(msg) && msg.error && msg.error.name !== "MessageAbortedError" && opts.hidden?.(msg.id) !== true,
-    )
+    const failed = group
+      .flatMap((turn) => turn.assistant)
+      .find(
+        (msg) =>
+          terminal(msg) && msg.error && msg.error.name !== "MessageAbortedError" && opts.hidden?.(msg.id) !== true,
+      )
     if (failed?.error) {
       rows.push({ ...meta, type: "error", key: `${turn.id}:error:${failed.id}`, message: failed, error: failed.error })
     }

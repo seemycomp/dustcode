@@ -2575,6 +2575,81 @@ export type Config = {
   auto_collapse_reasoning?: boolean
   reasoning_display?: "expanded" | "preview" | "headline"
   shared_agent_board?: boolean
+  hooks?: {
+    SessionStart?: Array<{
+      matcher?: string
+      hooks: Array<{
+        type: "command"
+        command: string
+        timeout?: number
+        workspace?: string
+      }>
+    }>
+    UserPromptSubmit?: Array<{
+      matcher?: string
+      hooks: Array<{
+        type: "command"
+        command: string
+        timeout?: number
+        workspace?: string
+      }>
+    }>
+    PreToolUse?: Array<{
+      matcher?: string
+      hooks: Array<{
+        type: "command"
+        command: string
+        timeout?: number
+        workspace?: string
+      }>
+    }>
+    PostToolUse?: Array<{
+      matcher?: string
+      hooks: Array<{
+        type: "command"
+        command: string
+        timeout?: number
+        workspace?: string
+      }>
+    }>
+    PostToolUseFailure?: Array<{
+      matcher?: string
+      hooks: Array<{
+        type: "command"
+        command: string
+        timeout?: number
+        workspace?: string
+      }>
+    }>
+    Stop?: Array<{
+      matcher?: string
+      hooks: Array<{
+        type: "command"
+        command: string
+        timeout?: number
+        workspace?: string
+      }>
+    }>
+    GoalComplete?: Array<{
+      matcher?: string
+      hooks: Array<{
+        type: "command"
+        command: string
+        timeout?: number
+        workspace?: string
+      }>
+    }>
+    PreCompact?: Array<{
+      matcher?: string
+      hooks: Array<{
+        type: "command"
+        command: string
+        timeout?: number
+        workspace?: string
+      }>
+    }>
+  }
+  hook_trusted_projects?: Array<string>
   indexing?: IndexingConfig
   console?: {
     /**

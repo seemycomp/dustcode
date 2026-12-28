@@ -83,9 +83,6 @@ function createCtx(existing: ExistingGlobal = { disabled_providers: [] }, merged
     postMessage: (message: unknown) => calls.posts.push(message),
     getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
     workspaceDir: "/tmp",
-    disposeGlobal: async () => {
-      calls.dispose += 1
-    },
     fetchAndSendProviders: async () => {
       calls.refresh += 1
     },
@@ -167,9 +164,9 @@ describe("disconnectProvider", () => {
 
       await disconnectProvider(ctx, "req", "vercel", null, setCachedConfig)
 
-      expect(calls.remove).toEqual([{ providerID: "vercel" }])
+      expect(calls.remove).toEqual([{ providerID: "vercel", dispose: false }])
       expect(calls.config).toEqual(
-        scope === "project" ? [] : [{ config: { provider: { vercel: null }, disabled_providers: ["groq"] } }],
+        scope === "project" ? [] : [{ dispose: false, config: { provider: { vercel: null }, disabled_providers: ["groq"] } }],
       )
       expect(calls.project).toEqual([{ config: { provider: { vercel: null } }, directory: "/tmp" }])
       expect(calls.posts.at(-1)).toEqual({ type: "providerDisconnected", requestId: "req", providerID: "vercel" })
@@ -197,8 +194,8 @@ describe("disconnectProvider", () => {
     await disconnectProvider(ctx, "logout", "vercel", null, setCachedConfig)
     await connectProvider(ctx, "after", "vercel", "new-test-key")
 
-    expect(calls.remove).toEqual([{ providerID: "vercel" }])
-    expect(calls.config).toEqual([{ config: { provider: { vercel: null }, disabled_providers: ["groq"] } }])
+    expect(calls.remove).toEqual([{ providerID: "vercel", dispose: false }])
+    expect(calls.config).toEqual([{ dispose: false, config: { provider: { vercel: null }, disabled_providers: ["groq"] } }])
     expect(calls.project).toEqual([{ config: { provider: { vercel: null } }, directory: "/tmp" }])
     expect(calls.set.map((call) => call.auth.key)).toEqual(["old-test-key", "new-test-key"])
     expect(calls.posts).toContainEqual({ type: "providerDisconnected", requestId: "logout", providerID: "vercel" })
@@ -206,26 +203,11 @@ describe("disconnectProvider", () => {
     expect(calls.refresh).toBe(3)
   })
 
-  it("waits for backend disposal before publishing refreshed config and disconnect success", async () => {
+  it("publishes refreshed config and disconnect success without disposing the backend", async () => {
     const { ctx, calls, setCachedConfig } = createCtx({ provider: { vercel: {} } })
-    const entered = Promise.withResolvers<void>()
-    const disposed = Promise.withResolvers<void>()
-    ctx.disposeGlobal = async () => {
-      entered.resolve()
-      await disposed.promise
-    }
+    await disconnectProvider(ctx, "req", "vercel", null, setCachedConfig)
 
-    const pending = disconnectProvider(ctx, "req", "vercel", null, setCachedConfig)
-    await entered.promise
-    const cached = [...calls.cached]
-    const posts = [...calls.posts]
-    const refresh = calls.refresh
-    disposed.resolve()
-    await pending
-
-    expect(cached).toEqual([])
-    expect(posts).toEqual([])
-    expect(refresh).toBe(0)
+    expect(calls.dispose).toBe(0)
     expect(calls.cached).toHaveLength(1)
     expect(calls.posts.at(-1)).toEqual({ type: "providerDisconnected", requestId: "req", providerID: "vercel" })
     expect(calls.refresh).toBe(1)
@@ -265,8 +247,8 @@ describe("disconnectProvider", () => {
 
     await disconnectProvider(ctx, "req", "openai", null, setCachedConfig)
 
-    expect(calls.remove).toEqual([{ providerID: "openai" }])
-    expect(calls.config).toEqual([{ config: { provider: { openai: null }, disabled_providers: ["groq"] } }])
+    expect(calls.remove).toEqual([{ providerID: "openai", dispose: false }])
+    expect(calls.config).toEqual([{ dispose: false, config: { provider: { openai: null }, disabled_providers: ["groq"] } }])
     expect(calls.refresh).toBe(1)
   })
 })
@@ -283,6 +265,7 @@ describe("connectProvider", () => {
     expect(calls.set).toEqual([
       {
         providerID: "azure",
+        dispose: false,
         auth: {
           type: "api",
           key: "sk-test",
@@ -306,6 +289,7 @@ describe("connectProvider", () => {
     expect(calls.set).toEqual([
       {
         providerID: "azure",
+        dispose: false,
         auth: {
           type: "api",
           key: "sk-test",
@@ -383,18 +367,9 @@ describe("saveCustomProvider", () => {
   }
 
   for (const auth of ["preserve", "set", "clear"] as const) {
-    it(`acknowledges persisted edits before one disposal barrier with ${auth} credentials`, async () => {
+    it(`saves without disposing the backend with ${auth} credentials`, async () => {
       const { ctx, calls, setCachedConfig } = createCtx()
-      const entered = Promise.withResolvers<void>()
-      const released = Promise.withResolvers<void>()
-      ctx.client.global.dispose = async () => {
-        calls.dispose++
-        entered.resolve()
-        await released.promise
-        return { data: true } as never
-      }
-
-      const pending = saveCustomProvider(
+      await saveCustomProvider(
         ctx,
         "req",
         "myprovider",
@@ -404,38 +379,20 @@ describe("saveCustomProvider", () => {
         null,
         setCachedConfig,
       )
-      await entered.promise
-      const posts = [...calls.posts]
-      const cached = [...calls.cached]
-      const refresh = calls.refresh
-      released.resolve()
-      await pending
-
       expect(calls.config.at(0)).toMatchObject({ dispose: false })
       expect(calls.set).toEqual(
         auth === "set" ? [{ providerID: "myprovider", auth: { type: "api", key: "sk-test" }, dispose: false }] : [],
       )
       expect(calls.remove).toEqual(auth === "clear" ? [{ providerID: "myprovider", dispose: false }] : [])
-      expect(posts).toEqual([{ type: "providerConnected", requestId: "req", providerID: "myprovider" }])
-      expect(cached).toEqual([])
-      expect(refresh).toBe(0)
-      expect(calls.dispose).toBe(1)
+      expect(calls.posts).toEqual([
+        { type: "providerConnected", requestId: "req", providerID: "myprovider" },
+        expect.objectContaining({ type: "configUpdated" }),
+      ])
+      expect(calls.cached).toHaveLength(1)
+      expect(calls.dispose).toBe(0)
       expect(calls.refresh).toBe(1)
     })
   }
-
-  it("does not refresh stale state or report save failure when post-save disposal fails", async () => {
-    const { ctx, calls, setCachedConfig } = createCtx()
-    ctx.client.global.dispose = async () => {
-      throw new Error("Disposal unavailable")
-    }
-
-    await saveCustomProvider(ctx, "req", "myprovider", createProvider(), undefined, false, null, setCachedConfig)
-
-    expect(calls.posts).toEqual([{ type: "providerConnected", requestId: "req", providerID: "myprovider" }])
-    expect(calls.cached).toEqual([])
-    expect(calls.refresh).toBe(0)
-  })
 
   for (const stage of ["config", "providers"] as const) {
     it(`acknowledges persisted credentials before the ${stage} refresh finishes`, async () => {
@@ -472,17 +429,6 @@ describe("saveCustomProvider", () => {
       expect(credentials).toEqual([{ providerID: "myprovider", auth: { type: "api", key: "sk-test" }, dispose: false }])
       expect(posts).toContainEqual({ type: "providerConnected", requestId: "req", providerID: "myprovider" })
       expect(calls.cached).toHaveLength(1)
-    })
-  }
-
-  for (const changed of [false, true]) {
-    it(`batches config and auth invalidation into one disposal (key changed: ${changed})`, async () => {
-      const { ctx, calls, setCachedConfig } = createCtx()
-
-      await saveCustomProvider(ctx, "req", "myprovider", createProvider(), "sk-test", changed, null, setCachedConfig)
-
-      expect(calls.dispose).toBe(1)
-      expect(calls.refresh).toBe(1)
     })
   }
 
@@ -550,7 +496,7 @@ describe("saveCustomProvider", () => {
       message: "Credential write failed",
     })
     expect(calls.posts).not.toContainEqual({ type: "providerConnected", requestId: "req", providerID: "myprovider" })
-    expect(calls.dispose).toBe(1)
+    expect(calls.dispose).toBe(0)
   })
 
   it("does not acknowledge success or write credentials when config persistence fails", async () => {
@@ -758,9 +704,9 @@ describe("disconnectProvider", () => {
 
     await disconnectProvider(ctx, "req", "myprovider", null, setCachedConfig)
 
-    expect(calls.config).toEqual([{ config: { provider: { myprovider: null }, disabled_providers: ["openai"] } }])
+    expect(calls.config).toEqual([{ dispose: false, config: { provider: { myprovider: null }, disabled_providers: ["openai"] } }])
     expect(calls.project).toEqual([{ config: { provider: { myprovider: null } }, directory: "/tmp" }])
-    expect(calls.remove).toEqual([{ providerID: "myprovider" }])
+    expect(calls.remove).toEqual([{ providerID: "myprovider", dispose: false }])
     expect(calls.refresh).toBe(1)
     expect(calls.posts).toContainEqual({ type: "providerDisconnected", requestId: "req", providerID: "myprovider" })
   })
@@ -776,7 +722,7 @@ describe("disconnectProvider", () => {
 
     await disconnectProvider(ctx, "req", "myprovider", null, setCachedConfig)
 
-    expect(calls.config).toEqual([{ config: { provider: { myprovider: null }, disabled_providers: [] } }])
+    expect(calls.config).toEqual([{ dispose: false, config: { provider: { myprovider: null }, disabled_providers: [] } }])
     expect(calls.refresh).toBe(1)
   })
 
@@ -797,7 +743,7 @@ describe("disconnectProvider", () => {
       disabled_providers: ["openai"],
     })
     expect(calls.project).toEqual([{ config: { provider: { myprovider: null } }, directory: "/tmp" }])
-    expect(calls.remove).toEqual([{ providerID: "myprovider" }])
+    expect(calls.remove).toEqual([{ providerID: "myprovider", dispose: false }])
     expect(calls.refresh).toBe(1)
   })
 
@@ -813,7 +759,7 @@ describe("disconnectProvider", () => {
 
     expect(calls.config).toHaveLength(0)
     expect(calls.project).toEqual([{ config: { provider: { myprovider: null } }, directory: "/tmp" }])
-    expect(calls.remove).toEqual([{ providerID: "myprovider" }])
+    expect(calls.remove).toEqual([{ providerID: "myprovider", dispose: false }])
     expect(calls.refresh).toBe(1)
   })
 
@@ -839,6 +785,7 @@ describe("disconnectProvider", () => {
 
     expect(calls.config).toEqual([
       {
+        dispose: false,
         config: {
           provider: { myprovider: null },
           disabled_providers: ["openai"],
@@ -846,7 +793,7 @@ describe("disconnectProvider", () => {
       },
     ])
     expect(calls.project).toEqual([{ config: { provider: { myprovider: null } }, directory: "/tmp" }])
-    expect(calls.remove).toEqual([{ providerID: "myprovider" }])
+    expect(calls.remove).toEqual([{ providerID: "myprovider", dispose: false }])
     expect(calls.refresh).toBe(1)
   })
 })

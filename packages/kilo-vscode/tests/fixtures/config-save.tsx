@@ -43,6 +43,10 @@ const base = {
   config: { default_agent: "code" },
   globalConfig: { indexing: { model: "base" } },
   projectConfig: { indexing: { searchMinScore: 0.8 } },
+  bindings: {
+    global: { id: "global", scope: "global" as const, target: { scope: "global" as const, path: "/global/kilo.jsonc", revision: "1", exists: true, writable: true, raw: {} } },
+    project: { id: "project", scope: "project" as const, target: { scope: "project" as const, path: "/project/kilo.jsonc", revision: "1", exists: true, writable: true, raw: {} } },
+  },
   features: { indexing: true, speechToText: false, backgroundSubagents: false, sandboxControls: false },
 }
 post({ ...base, type: "configLoaded" })
@@ -128,6 +132,22 @@ post({ ...base, type: "configUpdated", requestId: writes.at(-1)!.requestId, conf
 assert.equal(state.saving(), false)
 assert.equal(state.isDirty(), false)
 assert.equal(state.config().username, "final")
+
+state.updateProjectConfig({ username: "local draft" })
+state.saveConfig()
+const interrupted = writes.at(-1)!
+post({ type: "configBindingExpired", reason: "reconnected" })
+assert.equal(state.saving(), false)
+state.saveConfig()
+assert.equal(writes.at(-1), interrupted)
+post({ ...base, type: "configLoaded", bindings: { ...base.bindings, project: { ...base.bindings.project, id: "fresh-project" } } })
+assert.equal(state.projectConfig().username, "local draft")
+state.saveConfig()
+const resumed = writes.at(-1)!
+assert.equal(resumed.projectBindingId, "fresh-project")
+assert.deepEqual(resumed.projectConfig, { username: "local draft" })
+post({ ...base, type: "configUpdated", requestId: resumed.requestId })
+assert.equal(state.isDirty(), false)
 
 state.updateSetting("agentManager.branchPrefix", "one/")
 state.updateSetting("showShortcutHints", false)

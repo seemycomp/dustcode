@@ -11,7 +11,7 @@ import type { Config } from "../../../src/config/config"
 import { TestConfig } from "../../fixture/config"
 import { KiloGatewayApi, KiloGatewayPaths } from "../../../src/kilocode/server/httpapi/groups/kilo-gateway"
 import { kiloGatewayHandlers } from "../../../src/kilocode/server/httpapi/handlers/kilo-gateway"
-import { InstanceStore } from "../../../src/project/instance-store"
+import { KiloViewers } from "../../../src/kilocode/presence/service"
 import { ModelCache } from "../../../src/provider/model-cache"
 import { Session } from "../../../src/session/session"
 import { Storage } from "../../../src/storage/storage"
@@ -34,7 +34,7 @@ const auth = Layer.mock(Auth.Service)({
   get: () => Effect.sync(() => state.info),
 })
 const config = TestConfig.layer({ get: () => Effect.sync(() => state.config) })
-const store = Layer.mock(InstanceStore.Service)({})
+const viewers = Layer.mock(KiloViewers.Service)({})
 const cache = Layer.mock(ModelCache.Service)({})
 const session = Layer.mock(Session.Service)({})
 const storage = Layer.mock(Storage.Service)({})
@@ -62,8 +62,6 @@ const layer = HttpRouter.serve(
       testWorkspaceRouting,
       auth,
       config,
-      store,
-      cache,
       session,
       AppNodeBuilder.build(EventV2Bridge.node),
     ]),
@@ -71,7 +69,7 @@ const layer = HttpRouter.serve(
     Layer.provide(storage),
   ),
   { disableListenLog: true, disableLogger: true },
-).pipe(Layer.provideMerge(NodeHttpServer.layerTest))
+).pipe(Layer.provide([viewers, cache]), Layer.provideMerge(NodeHttpServer.layerTest))
 const it = testEffect(layer)
 
 function stub(run: (url: string) => Response | Promise<Response>) {

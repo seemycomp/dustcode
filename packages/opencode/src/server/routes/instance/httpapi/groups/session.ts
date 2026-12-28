@@ -21,6 +21,7 @@ import {
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
 import { ApiNotFoundError, PermissionNotFoundError, SessionBusyError } from "../errors"
+import { InvalidRequestError } from "../errors" // kilocode_change
 import { described } from "./metadata"
 import { QueryBoolean } from "./query"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -299,7 +300,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: InitPayload,
           success: described(Schema.Boolean, "200"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, InvalidRequestError], // kilocode_change
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.init",
@@ -350,7 +351,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: PromptPayload,
           success: described(SessionV1.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, InvalidRequestError], // kilocode_change
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.prompt",
@@ -377,7 +378,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: CommandPayload,
           success: described(SessionV1.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, InvalidRequestError], // kilocode_change
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.command",

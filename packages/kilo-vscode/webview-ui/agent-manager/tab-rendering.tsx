@@ -134,8 +134,12 @@ export function renderTab(id: string, deps: TabRenderDeps): JSX.Element {
           : undefined
       },
       role: "tab",
-      selected: deps.visibleTabId() === id,
-      tabIndex: deps.visibleTabId() === id ? 0 : -1,
+      get selected() {
+        return deps.visibleTabId() === id
+      },
+      get tabIndex() {
+        return deps.visibleTabId() === id ? 0 : -1
+      },
       onKeyDown: (event) => deps.onTabKey(id, event),
     })
   }
@@ -277,9 +281,8 @@ function keybind(deps: NewTabButtonDeps, name: string): string {
  * Render the tab bar's "new" affordance: a split button with the plus
  * icon (primary action: new agent session) and a chevron that opens a
  * dropdown menu for picking between "New Session" and "New Terminal".
- * Mirrors the worktree split-button at the top of the sidebar. Falls
- * back to nothing when no sidebar context is selected (tab bar isn't
- * visible anyway).
+ * Mirrors the worktree split-button at the top of the sidebar. Renders
+ * only when a sidebar context is selected.
  */
 export function renderNewTabButton(deps: NewTabButtonDeps): JSX.Element {
   return (

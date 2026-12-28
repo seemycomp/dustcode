@@ -47,7 +47,7 @@ const MOCK_AGENTS = [
 export const SettingsPanel: Story = {
   name: "Settings — full panel",
   render: () => (
-    <StoryProviders>
+    <StoryProviders config={{}} projectConfig={{}}>
       <div style={{ height: "700px", display: "flex", "flex-direction": "column" }}>
         <Settings />
       </div>

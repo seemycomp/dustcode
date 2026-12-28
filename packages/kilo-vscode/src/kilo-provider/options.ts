@@ -1,3 +1,4 @@
+import type { Session } from "@kilocode/sdk/v2/client"
 import type { ProjectRouteService } from "../agent-manager/project/route"
 import type { SettingsHandler } from "../agent-manager/project/settings"
 import type { ForkDraft } from "../../webview-ui/src/types/messages"
@@ -80,7 +81,7 @@ export type KiloProviderOptions = {
   nativeSessionTab?: { sessionID?: string; restore: boolean; context?: string; unavailable?: boolean }
   nativeSessionContext?: (sessionID: string, directory: string) => string
   nativeSessionScope?: NativeSessionScope
-  persistSession?: (id: string, directory: string) => Promise<void>
+  persistSession?: (id: string, directory: string, session: Session) => Promise<void>
   openSessionInTab?: (sessionID: string) => Promise<void>
   openDraftInTab?: (draft: ForkDraft) => void
   initialDraft?: ForkDraft

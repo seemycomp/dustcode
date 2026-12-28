@@ -1219,7 +1219,7 @@ const AgentManagerContent: Component = () => {
       else if (msg.action === "focusInput") focusCtl.focus()
       else if (msg.action === "focusSearch")
         focusChatSearch({ history: setHistory, review: setReviewActive, terminal: () => terms.setActiveId(undefined) })
-      else if (msg.action === "newTerminalTab") termHandlers.requestNew()
+      else if (msg.action === "newTerminalTab") requestTerminalTab()
       else if (msg.action === "newSideTerminal") termHandlers.addSide()
       else if (msg.action === "cycleAgentMode" && document.hasFocus()) {
         if (!mode.dispatch(1)) cycleAgent(1)
@@ -1988,6 +1988,13 @@ const AgentManagerContent: Component = () => {
     REVIEW_TAB_ID,
     getFont: terminalFont,
   })
+  const canAddTab = () => !restricted() && selection() !== null
+  const requestTerminalTab = () => {
+    if (!canAddTab()) return
+    if (compact) setDetail(true)
+    closeHistory()
+    termHandlers.requestNew()
+  }
 
   const sideCtl = createSideTerminal({
     handlers: termHandlers,
@@ -2253,7 +2260,7 @@ const AgentManagerContent: Component = () => {
       newSessionMenuLabel: t("agentManager.session.newSession"),
       moreOptionsLabel: t("agentManager.tab.newOptions"),
       onNewSession: metrics.click("new_session", "tab_bar", handleAddSession),
-      onNewTerminal: metrics.click("embedded_terminal", "new_tab_menu", () => termHandlers.requestNew()),
+      onNewTerminal: metrics.click("embedded_terminal", "new_tab_menu", requestTerminalTab),
     })
 
   createEffect(() => {
@@ -2350,6 +2357,7 @@ const AgentManagerContent: Component = () => {
             bindings={kb}
             selection={selection}
             empty={() => restricted() || contextEmpty()}
+            canAddTab={canAddTab}
             collapsed={sidebarCollapsed()}
             onToggleSidebar={toggleSidebar}
             scroll={tabScroll}

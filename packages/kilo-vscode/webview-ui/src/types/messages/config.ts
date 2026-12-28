@@ -155,7 +155,7 @@ export interface RetentionConfig {
   maxAgeDays?: number
 }
 
-export interface Config {
+export interface Config extends Pick<import("@kilocode/sdk/v2").Config, "hooks" | "hook_trusted_projects"> {
   permission?: PermissionConfig
   model?: string | null
   small_model?: string | null

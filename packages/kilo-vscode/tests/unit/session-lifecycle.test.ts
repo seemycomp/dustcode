@@ -5,6 +5,7 @@ import {
   sessionProject,
 } from "../../src/agent-manager/session-lifecycle"
 import { ProjectContexts } from "../../src/agent-manager/project/contexts"
+import { pushProjectSessions } from "../../src/agent-manager/project/init"
 import { ProjectRegistry } from "../../src/agent-manager/project/registry"
 import { ProjectRouteService } from "../../src/agent-manager/project/route"
 import { WorktreeStateManager } from "../../src/agent-manager/WorktreeStateManager"
@@ -25,33 +26,87 @@ const info: Session = {
 }
 
 describe("session lifecycle merge integration", () => {
-  test.each([false, true])("persists and routes a Local session without a panel (known project: %s)", async (known) => {
+  test.each([false, true])(
+    "shows an editor-created session in Main (manager already initialized: %s)",
+    async (open) => {
+      const root = mkdtempSync(join(tmpdir(), "session-lifecycle-"))
+      const contexts = new ProjectContexts({
+        registry: new ProjectRegistry({ read: () => undefined, write: () => {} }),
+        workspaceRoot: () => root,
+        deps: { log: () => {}, exists: () => true },
+      })
+      const routes = new ProjectRouteService()
+      const posted: AgentManagerOutMessage[] = []
+      const ready = (project: NonNullable<ReturnType<typeof contexts.pinned>>) =>
+        project.ensureReady(async () => ({ ok: true, refsFixed: (await project.stateManager().load()).refsFixed }))
+      const session = { ...info, id: "new-task", directory: root, title: "Editor conversation" }
+      const view = expect.objectContaining({ id: session.id, worktreeId: null, title: session.title })
+      try {
+        if (open) {
+          const ctx = contexts.pinned()!
+          await ready(ctx)
+          ctx.setSessions([])
+        }
+        await persistCreatedSession(session.id, root, {
+          contexts,
+          ready,
+          routes,
+          info: session,
+          push: (ctx) => {
+            if (open)
+              posted.push({ type: "agentManager.projectSessions", projectId: ctx.id, sessions: [...ctx.sessions()] })
+          },
+        })
+        const ctx = contexts.pinned()!
+        const state = ctx.peekState()
+        expect(routes.projectRoot({ projectId: ctx.id }, ctx.generation)).toBe(ctx.root)
+        expect(routes.trySessionDirectoryFor({ projectId: ctx.id, sessionId: session.id })).toBe(ctx.root)
+        expect(state?.getSessions()).toEqual([expect.objectContaining({ id: session.id, worktreeId: null })])
+        if (open)
+          expect(posted).toEqual([{ type: "agentManager.projectSessions", projectId: ctx.id, sessions: [view] }])
+        else expect(posted).toEqual([])
+
+        const restored = new WorktreeStateManager(root, () => {})
+        await restored.load()
+        expect(restored.getSessions()).toEqual([expect.objectContaining({ id: session.id, worktreeId: null })])
+        await pushProjectSessions(ctx, { listSessions: async () => [session], setSessionDirectory: () => {} }, (msg) =>
+          posted.push(msg),
+        )
+        expect(posted.at(-1)).toEqual({ type: "agentManager.projectSessions", projectId: ctx.id, sessions: [view] })
+      } finally {
+        await contexts.dispose()
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
+
+  test("finds a root session with a noncanonical backend directory in both listing and live events", async () => {
     const root = mkdtempSync(join(tmpdir(), "session-lifecycle-"))
     const contexts = new ProjectContexts({
       registry: new ProjectRegistry({ read: () => undefined, write: () => {} }),
       workspaceRoot: () => root,
-      deps: { log: () => {}, exists: () => true },
+      deps: { log: () => {} },
     })
-    if (known) contexts.pinned()
-    const routes = new ProjectRouteService()
-    const pushed: string[] = []
+    const ctx = contexts.pinned()!
+    const session = { ...info, directory: `${root}/.` }
+    const posted: AgentManagerOutMessage[] = []
+    const expected = {
+      type: "agentManager.projectSessions",
+      projectId: ctx.id,
+      sessions: [expect.objectContaining({ id: session.id, worktreeId: null })],
+    }
     try {
-      await persistCreatedSession("new-task", root, {
-        contexts,
-        ready: (project) =>
-          project.ensureReady(async () => ({ ok: true, refsFixed: (await project.stateManager().load()).refsFixed })),
-        routes,
-        push: (project) => pushed.push(project.id),
-      })
-      const ctx = contexts.pinned()!
-      const state = ctx.peekState()
-      expect(routes.projectRoot({ projectId: ctx.id }, ctx.generation)).toBe(ctx.root)
-      expect(routes.trySessionDirectoryFor({ projectId: ctx.id, sessionId: "new-task" })).toBe(ctx.root)
-      expect(state?.getSessions()).toEqual([expect.objectContaining({ id: "new-task", worktreeId: null })])
-      const restored = new WorktreeStateManager(root, () => {})
-      await restored.load()
-      expect(restored.getSessions()).toEqual([expect.objectContaining({ id: "new-task", worktreeId: null })])
-      expect(pushed).toEqual([ctx.id])
+      await ctx.ensureReady(async () => ({ ok: true, refsFixed: 0 }))
+      await pushProjectSessions(ctx, { listSessions: async () => [session], setSessionDirectory: () => {} }, (msg) =>
+        posted.push(msg),
+      )
+      expect(posted).toEqual([expected])
+      ctx.setSessions([])
+      handleSessionLifecycle(
+        { type: "session.created", properties: { info: session } },
+        { contexts, busy: new Set(), removed: new Set(), post: (msg) => posted.push(msg) },
+      )
+      expect(posted).toEqual([expected, expected])
     } finally {
       await contexts.dispose()
       rmSync(root, { recursive: true, force: true })

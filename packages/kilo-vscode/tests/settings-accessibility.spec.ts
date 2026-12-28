@@ -5,6 +5,7 @@ const NAMES = [
   "Models",
   "Providers",
   "Agent Behaviour",
+  "Hooks",
   "Auto-Approve",
   "Web Tools",
   "Checkpoints",
@@ -52,6 +53,28 @@ test.describe("settings tab accessibility", () => {
     await expect(models).toBeFocused()
     await expect(models).toHaveAttribute("aria-selected", "true")
     await expect(page.getByRole("tabpanel", { name: "Models" })).toBeVisible()
+  })
+
+  test("adds a hook in the full Settings story in both scopes", async ({ page }) => {
+    await story(page)
+    await page.getByRole("tab", { name: "Hooks", exact: true }).click()
+    const panel = page.getByRole("tabpanel", { name: "Hooks" })
+    const add = panel.getByRole("button", { name: "Add", exact: true })
+    await expect(add).toBeEnabled()
+    await add.click()
+    const row = panel.getByRole("form", { name: "Hook settings" })
+    await row.getByRole("button", { name: /^Event\b/ }).click()
+    await page.getByRole("option", { name: "GoalComplete", exact: true }).click()
+    await row.getByLabel("Command", { exact: true }).fill("bun run lint")
+    await row.getByRole("button", { name: "Apply row" }).click()
+    await expect(panel.getByText("bun run lint", { exact: true })).toBeVisible()
+
+    await panel.getByRole("button", { name: /Configuration scope/ }).click()
+    await page.getByRole("option", { name: "Local", exact: true }).click()
+    await expect(panel.getByText("No hooks configured.")).toBeVisible()
+    await expect(add).toBeEnabled()
+    await add.click()
+    await expect(row.getByLabel("Command", { exact: true })).toBeEnabled()
   })
 
   test("shows sandboxing controls when the platform supports them", async ({ page }) => {

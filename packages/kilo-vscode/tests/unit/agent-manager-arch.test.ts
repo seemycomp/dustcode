@@ -607,7 +607,7 @@ describe("Agent Manager Worktree Actions", () => {
     const action = source.slice(start, end)
 
     expect(action).toContain('msg.action === "newTerminalTab"')
-    expect(action).toContain("termHandlers.requestNew()")
+    expect(action).toContain("requestTerminalTab()")
     expect(action).toContain('msg.action === "newSideTerminal"')
     expect(action).toContain("termHandlers.addSide()")
     expect(action).not.toContain('msg.action === "newMainTerminal"')

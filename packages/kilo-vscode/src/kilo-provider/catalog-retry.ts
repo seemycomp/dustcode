@@ -7,6 +7,7 @@ export function createCatalogRetry(opts: {
   refresh: () => void
   schedule?: (run: () => void, ms: number) => () => void
   delays?: readonly number[]
+  limit?: number
 }) {
   const schedule =
     opts.schedule ??
@@ -29,19 +30,21 @@ export function createCatalogRetry(opts: {
     /** Arm one retry while the catalog stays unavailable; reset once it loads. */
     update(unavailable: boolean) {
       // A fetch that settles after dispose must not re-arm the loop.
-      if (disposed) return
+      if (disposed) return false
       if (!unavailable) {
         stop()
         step = 0
-        return
+        return false
       }
-      if (cancel) return
+      if (cancel) return true
+      if (opts.limit !== undefined && step >= opts.limit) return false
       const delay = delays.at(Math.min(step, delays.length - 1)) ?? 300_000
       step++
       cancel = schedule(() => {
         cancel = undefined
         opts.refresh()
       }, delay)
+      return true
     },
     dispose() {
       disposed = true

@@ -2,6 +2,7 @@ import { InstanceStore } from "@/project/instance-store"
 import { ModelCache } from "@/provider/model-cache"
 import { KiloViewers } from "@/kilocode/presence/service" // kilocode_change
 import { Effect } from "effect"
+import * as ModelsRefresh from "@opencode-ai/core/kilocode/models-refresh"
 
 export const disposeAllInstancesAfterProviderAuthCallback = Effect.fn(
   "KiloServer.disposeAllInstancesAfterProviderAuthCallback",
@@ -21,7 +22,14 @@ export const invalidateAfterProviderAuthChange = Effect.fn("KiloServer.invalidat
   providerID: string,
   options?: { dispose?: boolean },
 ) {
+  if (options?.dispose === false) return yield* refreshProviderAuth(providerID)
   const cache = yield* ModelCache.Service
   yield* cache.clear(providerID)
-  if (options?.dispose !== false) yield* disposeAllInstancesAfterProviderAuthCallback()
+  yield* disposeAllInstancesAfterProviderAuthCallback()
+})
+
+export const refreshProviderAuth = Effect.fn("KiloServer.refreshProviderAuth")(function* (providerID: string) {
+  const cache = yield* ModelCache.Service
+  yield* cache.clear(providerID)
+  yield* ModelsRefresh.notify()
 })

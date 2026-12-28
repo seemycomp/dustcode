@@ -15,6 +15,7 @@ import { LegacyEvent } from "@opencode-ai/schema/legacy-event"
 import { SessionResume } from "@/kilocode/session-resume" // kilocode_change
 
 type State = {
+  config: Config.Info // kilocode_change - track the config used for workflow overrides
   commands: Record<string, Info>
 }
 
@@ -201,14 +202,25 @@ const layer = Layer.effect(
       // kilocode_change end
 
       return {
+        config: cfg, // kilocode_change
         commands,
       }
     })
 
     const state = yield* InstanceState.make<State>((ctx) => init(ctx))
 
+    // kilocode_change start - refresh saved workflows without unloading a project
+    const current = Effect.fnUntraced(function* () {
+      const cfg = yield* config.get()
+      const cached = yield* InstanceState.get(state)
+      if (cached.config === cfg) return cached
+      yield* InstanceState.invalidate(state)
+      return yield* InstanceState.get(state)
+    })
+    // kilocode_change end
+
     const get = Effect.fn("Command.get")(function* (name: string) {
-      const s = yield* InstanceState.get(state)
+      const s = yield* current() // kilocode_change
       const exact = s.commands[name] // kilocode_change
       if (exact) return exact // kilocode_change
 
@@ -234,7 +246,7 @@ const layer = Layer.effect(
 
     // kilocode_change start
     const list = Effect.fn("Command.list")(function* () {
-      const s = yield* InstanceState.get(state)
+      const s = yield* current()
       const result = Object.values(s.commands)
       const names = new Set(result.map((item) => item.name))
       for (const item of yield* skill.all()) {

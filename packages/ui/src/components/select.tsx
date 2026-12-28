@@ -1,5 +1,5 @@
 import { Select as Kobalte } from "@kobalte/core/select"
-import { createMemo, onCleanup, splitProps, type ComponentProps, type JSX } from "solid-js"
+import { createMemo, onCleanup, Show, splitProps, type ComponentProps, type JSX } from "solid-js"
 import { pipe, groupBy, entries, map } from "remeda"
 import { Button, ButtonProps } from "./button"
 import { Icon } from "./icon"
@@ -10,6 +10,7 @@ export type SelectProps<T> = Omit<ComponentProps<typeof Kobalte<T>>, "value" | "
   current?: T
   value?: (x: T) => string
   label?: (x: T) => string
+  description?: (x: T) => string
   groupBy?: (x: T) => string
   valueClass?: ComponentProps<"div">["class"]
   onSelect?: (value: T | undefined) => void
@@ -31,6 +32,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
     "current",
     "value",
     "label",
+    "description",
     "groupBy",
     "valueClass",
     "onSelect",
@@ -102,30 +104,41 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
       sectionComponent={(local) => (
         <Kobalte.Section data-slot="select-section">{local.section.rawValue.category}</Kobalte.Section>
       )}
-      itemComponent={(itemProps) => (
-        <Kobalte.Item
-          {...itemProps}
-          data-slot="select-select-item"
-          classList={{
-            ...local.classList,
-            [local.class ?? ""]: !!local.class,
-          }}
-          onPointerEnter={() => move(itemProps.item.rawValue)}
-          onPointerMove={() => move(itemProps.item.rawValue)}
-          onFocus={() => move(itemProps.item.rawValue)}
-        >
+      itemComponent={(itemProps) => {
+        const item = () => itemProps.item.rawValue
+        const label = () => (
           <Kobalte.ItemLabel data-slot="select-select-item-label">
-            {local.children
-              ? local.children(itemProps.item.rawValue)
-              : local.label
-                ? local.label(itemProps.item.rawValue)
-                : (itemProps.item.rawValue as string)}
+            {local.children ? local.children(item()) : (local.label?.(item()) ?? (item() as string))}
           </Kobalte.ItemLabel>
-          <Kobalte.ItemIndicator data-slot="select-select-item-indicator">
-            <Icon name="check-small" size="small" />
-          </Kobalte.ItemIndicator>
-        </Kobalte.Item>
-      )}
+        )
+        return (
+          <Kobalte.Item
+            {...itemProps}
+            data-slot="select-select-item"
+            classList={{
+              ...local.classList,
+              [local.class ?? ""]: !!local.class,
+            }}
+            onPointerEnter={() => move(item())}
+            onPointerMove={() => move(item())}
+            onFocus={() => move(item())}
+          >
+            <Show when={local.description?.(item())} fallback={label()}>
+              {(description) => (
+                <span data-slot="select-select-item-copy">
+                  {label()}
+                  <Kobalte.ItemDescription data-slot="select-select-item-description">
+                    {description()}
+                  </Kobalte.ItemDescription>
+                </span>
+              )}
+            </Show>
+            <Kobalte.ItemIndicator data-slot="select-select-item-indicator">
+              <Icon name="check-small" size="small" />
+            </Kobalte.ItemIndicator>
+          </Kobalte.Item>
+        )
+      }}
       onChange={(v) => {
         local.onSelect?.(v ?? undefined)
         stop()

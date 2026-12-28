@@ -491,7 +491,7 @@ export async function activate(context: vscode.ExtensionContext) {
       topBarSurface: "tab",
       nativeSessionTab: initial,
       nativeSessionScope: scope,
-      persistSession: (id, dir) => agentManagerProvider.persistSession(id, dir),
+      persistSession: (id, dir, session) => agentManagerProvider.persistSession(id, dir, session),
       rootDirectory: scope ? () => scope.directory : undefined,
       routeService: scope?.routes,
       projectQualifier: scope ? () => ({ projectId: scope.projectId }) : undefined,

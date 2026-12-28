@@ -25,6 +25,7 @@ import { SessionProcessor } from "./processor"
 import { PartID } from "./schema"
 import { EffectBridge } from "@/effect/bridge"
 import * as SandboxPolicy from "@/kilocode/sandbox/policy" // kilocode_change
+import * as Hooks from "@/kilocode/hooks" // kilocode_change
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 // kilocode_change start
@@ -52,6 +53,7 @@ const SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES = new Set([
 ])
 
 export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
+  hooks?: Hooks.Service["Service"] // kilocode_change
   agent: Agent.Info
   model: Provider.Model
   session: Session.Info
@@ -80,6 +82,62 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const config = yield* Config.Service
   const flags = yield* RuntimeFlags.Service
   const cfg = yield* config.get()
+  // kilocode_change start - configured hooks wrap built-in and MCP tool execution
+  const withHooks = () => {
+    if (
+      !input.hooks ||
+      !(cfg.hooks?.PreToolUse?.length || cfg.hooks?.PostToolUse?.length || cfg.hooks?.PostToolUseFailure?.length)
+    )
+      return tools
+    for (const [name, item] of Object.entries(tools)) {
+      const execute = item.execute
+      if (!execute) continue
+      item.execute = (args, options) =>
+        run.promise(
+          Effect.gen(function* () {
+            const event = {
+              sessionID: input.session.id,
+              match: name,
+              signal: options.abortSignal,
+              data: { tool_name: Hooks.toolName(name), tool_input: args, tool_use_id: options.toolCallId },
+            }
+            const pre = yield* input.hooks!.run({ ...event, event: "PreToolUse" })
+            if (pre.block) throw new Hooks.Blocked("PreToolUse", pre.block)
+            if (options.abortSignal?.aborted) return yield* Effect.interrupt
+            const output = yield* Effect.tryPromise({
+              try: () => Promise.resolve(execute(args, options)),
+              catch: (error) => error,
+            }).pipe(
+              Effect.tapError((error) =>
+                input.hooks!.run({
+                  ...event,
+                  event: "PostToolUseFailure",
+                  data: { ...event.data, error: error instanceof Error ? error.message : String(error) },
+                }),
+              ),
+              Effect.orDie,
+            )
+            if (options.abortSignal?.aborted || !isRecord(output)) return output
+            const meta = isRecord(output.metadata) ? output.metadata : undefined
+            const failed =
+              output.isError === true ||
+              meta?.isError === true ||
+              (name === "bash" && typeof meta?.exit === "number" && meta.exit !== 0)
+            const post = yield* input.hooks!.run({
+              ...event,
+              event: failed ? "PostToolUseFailure" : "PostToolUse",
+              data: failed ? { ...event.data, error: output.output } : { ...event.data, tool_response: output.output },
+            })
+            const context = [...pre.context, ...post.context]
+            return context.length && typeof output.output === "string"
+              ? { ...output, output: `${output.output}\n\n${context.join("\n\n")}` }
+              : output
+          }),
+        )
+    }
+    return tools
+  }
+  // kilocode_change end
   const permissionOrigins = cfg.permission_origins
   const notify = BoardEnabled.on(cfg, flags) ? input.notify : undefined
   type Output = Parameters<SessionProcessor.Handle["completeToolCall"]>[1]
@@ -468,7 +526,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     })
   }
 
-  if (KiloCodeMode.wanted(flags, cfg)) return tools // kilocode_change
+  if (KiloCodeMode.wanted(flags, cfg)) return withHooks() // kilocode_change
 
   const mcpTools = restricted ? {} : yield* mcp.tools() // kilocode_change
   for (const [key, entry] of Object.entries(mcpTools)) {
@@ -583,7 +641,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     tools[key] = item
   }
 
-  return tools
+  return withHooks() // kilocode_change
 })
 
 function toRecord(value: unknown) {

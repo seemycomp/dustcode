@@ -6,6 +6,7 @@ import { Global } from "@opencode-ai/core/global"
 import { Server } from "../../../src/server/server"
 import { Config } from "../../../src/config/config"
 import { ConfigParse } from "../../../src/config/parse"
+import { registerDisposer } from "../../../src/effect/instance-registry"
 import { KilocodeConfigOverlay } from "../../../src/kilocode/config/overlay"
 import { KilocodeConfigWriter } from "../../../src/kilocode/config/writer"
 import { Permission } from "../../../src/permission"
@@ -1158,7 +1159,40 @@ describe("config overlay routes", () => {
     expect(await SandboxStore.read(project.path, child.id)).toMatchObject({ mode: "deny" })
   })
 
-  terminal("preserves active terminals after updating global console preferences", async () => {
+  test.serial("saves Global and Local Settings without disposing loaded instances", async () => {
+    await using global = await tmpdir()
+    await using project = await tmpdir({ git: true })
+    await using other = await tmpdir({ git: true })
+    await setGlobal(global.path, { privacy_mode: false })
+    await json(await req(project.path, "/config"))
+    await json(await req(other.path, "/config"))
+
+    const disposed: string[] = []
+    const off = registerDisposer(async (directory) => {
+      disposed.push(directory)
+    })
+    try {
+      for (const [scope, value] of [["global", true], ["project", false]] as const) {
+        const overlay = await json<Overlay>(await req(project.path, "/config/overlay", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope, set: { privacy_mode: value } }),
+        }))
+        expect(overlay.effective?.privacy_mode).toBe(value)
+        const [local, sibling] = await Promise.all([
+          req(project.path, "/config").then((response) => json<Config.Info>(response)),
+          req(other.path, "/config").then((response) => json<Config.Info>(response)),
+        ])
+        expect(local.privacy_mode).toBe(value)
+        expect(sibling.privacy_mode).toBe(true)
+        expect(disposed).toEqual([])
+      }
+    } finally {
+      off()
+    }
+  })
+
+  terminal("preserves active terminals after updating global and local preferences", async () => {
     await using global = await tmpdir()
     await using project = await tmpdir()
     ;(Global.Path as { config: string }).config = global.path
@@ -1175,9 +1209,14 @@ describe("config overlay routes", () => {
         await request(Server.Default().app, undefined, "/config/overlay", {
           method: "PATCH",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ scope: "global", set: { console: { diff_style: "split" } } }),
+          body: JSON.stringify({ scope: "global", set: { privacy_mode: true } }),
         }),
       )
+      await json(await req(project.path, "/config/overlay", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "project", set: { privacy_mode: false } }),
+      }))
 
       const found = await Server.Default().app.request(PtyPaths.get.replace(":ptyID", info.id), { headers })
       expect(found.status).toBe(200)

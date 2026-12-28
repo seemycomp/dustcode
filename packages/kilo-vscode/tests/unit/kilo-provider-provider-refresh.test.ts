@@ -1,4 +1,8 @@
 import { describe, expect, it } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { createCatalogRetry } from "../../src/kilo-provider/catalog-retry"
 
 // vscode mock is provided by the shared preload (tests/setup/vscode-mock.ts)
 const { KiloProvider } = await import("../../src/KiloProvider")
@@ -6,6 +10,8 @@ const { KiloProvider } = await import("../../src/KiloProvider")
 type State = "connecting" | "connected" | "disconnected" | "error"
 
 type Internals = {
+  connectionState: State
+  settingsCatalogRetry: ReturnType<typeof createCatalogRetry>
   setProjectDirectory: (directory: string | null) => void
   providersRefresh: Promise<void> | null
   handleProviderAction: (message: Record<string, unknown>) => Promise<void>
@@ -28,6 +34,8 @@ type Internals = {
   fetchAndSendSkills: () => Promise<void>
   fetchAndSendCommands: () => Promise<void>
   fetchAndSendConfig: () => Promise<void>
+  fetchAndSendMcpBundles: () => Promise<void>
+  setupWebviewMessageHandler: (webview: unknown) => void
   fetchAndSendNotifications: () => Promise<void>
   seedSessionStatusMap: () => Promise<void>
   sendNotificationSettings: () => void
@@ -35,12 +43,12 @@ type Internals = {
 }
 
 function connection(online = true, custom?: unknown) {
-  let listener: ((state: State, error?: Error) => void) | undefined
+  let listener: ((state: State, error?: Error) => void | Promise<void>) | undefined
   const client = custom ?? { kilo: { profile: async () => ({ data: null }) } }
   return {
     emitState(next: State) {
       if (!listener) throw new Error("expected a connection state subscription")
-      listener(next)
+      return listener(next)
     },
     connect: async () => {},
     getClient: () => {
@@ -54,6 +62,7 @@ function connection(online = true, custom?: unknown) {
     },
     onNotificationDismissed: () => () => undefined,
     onClearPendingPrompts: () => () => undefined,
+    onSessionAcknowledged: () => () => undefined,
     onLanguageChanged: () => () => undefined,
     onProfileChanged: () => () => undefined,
     onFavoritesChanged: () => () => undefined,
@@ -103,6 +112,225 @@ function backend(list: (input: { directory: string }) => Promise<typeof catalog>
 }
 
 describe("KiloProvider provider startup", () => {
+  it("loads, saves, and refreshes Local settings without reloading the backend", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "dustcode-settings-"))
+    const file = path.join(root, ".dustcode", "kilo.jsonc")
+    const target = { scope: "project", path: file, revision: "first", exists: false, writable: true, raw: {} }
+    const snapshot = { effective: {}, targets: { global: { ...target, scope: "global" }, project: target } }
+    const writes: unknown[] = []
+    const lifecycle: string[] = []
+    const ready = Promise.withResolvers<void>()
+    let connected = false
+    const service = connection(true, {
+      app: { skills: async () => ({ data: [] }) },
+      mcp: { status: async () => ({ data: {} }) },
+      global: {
+        config: { get: async () => ({ data: {} }) },
+        dispose: async () => lifecycle.push("dispose"),
+      },
+      instance: { reload: async () => lifecycle.push("reload") },
+      config: {
+        get: async () => ({ data: snapshot.effective }),
+        overlay: async () => ({ data: snapshot }),
+        overlayUpdate: async (patch: { set: object }) => {
+          writes.push(patch)
+          snapshot.effective = patch.set
+          snapshot.targets.project = { ...target, revision: "saved", exists: true, raw: patch.set }
+          return { data: snapshot }
+        },
+      },
+    })
+    const getClient = service.getClient
+    service.getClient = () => {
+      if (connected) return getClient()
+      throw new Error("Not connected")
+    }
+    service.connect = async () => {
+      await ready.promise
+      connected = true
+    }
+    Object.assign(service, { drainPendingPrompts: async () => {} })
+    const panel = new KiloProvider({} as never, service as never, undefined, {
+      rootDirectory: () => root,
+      projectDirectory: root,
+      settingsPanel: () => ({}),
+    })
+    try {
+      const internal = panel as unknown as Internals
+      const fetch = internal.fetchAndSendConfig.bind(panel)
+      stub(internal)
+      internal.fetchAndSendConfig = fetch
+      internal.fetchAndSendProviders = async () => {}
+      let receive!: (message: object) => Promise<void>
+      internal.setupWebviewMessageHandler({
+        onDidReceiveMessage(callback: typeof receive) {
+          receive = callback
+          return { dispose() {} }
+        },
+      })
+      type Snapshot = { type: string; bindings?: { project?: { id: string; target: typeof target } }; requestId?: string }
+      const messages: Snapshot[] = []
+      let refreshed: ReturnType<typeof Promise.withResolvers<Snapshot>> | undefined
+      panel.postMessage = (message) => {
+        const snapshot = message as Snapshot
+        messages.push(snapshot)
+        if (snapshot.type === "configLoaded") refreshed?.resolve(snapshot)
+      }
+      const startup = internal.initializeConnection()
+      const load = receive({ type: "requestConfig" })
+      expect(messages.some((message) => message.type === "configLoaded")).toBe(false)
+      ready.resolve()
+      await Promise.all([startup, load])
+      const binding = () => messages.findLast((message) => message.type === "configLoaded")?.bindings?.project
+      const first = binding()
+      expect(first?.target).toMatchObject({ path: file, writable: true })
+
+      connected = false
+      await service.emitState("disconnected")
+      connected = true
+      await service.emitState("connected")
+      const fresh = binding()
+      expect(fresh).toBeDefined()
+      expect(fresh?.id).not.toBe(first?.id)
+
+      const hooks = { GoalComplete: [{ hooks: [{ type: "command", command: "bun run lint" }] }] }
+      await receive({ type: "updateConfig", config: {}, projectConfig: { hooks }, projectBindingId: fresh?.id, requestId: "save" })
+      expect(writes).toEqual([
+        expect.objectContaining({ scope: "project", expected: { path: file, revision: "first" }, set: { hooks } }),
+      ])
+      expect(messages.find((message) => message.type === "configUpdated")).toMatchObject({
+        requestId: "save",
+        bindings: { project: { target: { revision: "saved", raw: { hooks } } } },
+      })
+
+      refreshed = Promise.withResolvers<Snapshot>()
+      await receive({ type: "refreshSettings" })
+      expect(await refreshed.promise).toMatchObject({ bindings: { project: { target: { revision: "saved" } } } })
+      expect(lifecycle).toEqual([])
+    } finally {
+      panel.dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("uses global storage for unscoped Settings providers and keeps project config unavailable", async () => {
+    const reads: string[] = []
+    const service = backend(async ({ directory }) => {
+      reads.push(directory)
+      return catalog
+    })
+    const panel = new KiloProvider(
+      {} as never,
+      service as never,
+      { globalStorageUri: { fsPath: "/storage" } } as never,
+      { rootDirectory: () => "/window", projectDirectory: null, settingsPanel: () => ({}) },
+    )
+    const internal = panel as unknown as Internals & { configProject: (dir: string) => unknown }
+    const messages: unknown[] = []
+    internal.webview = { postMessage: async (message) => messages.push(message) }
+
+    await internal.fetchAndSendProviders()
+
+    expect(reads).toEqual(["/storage"])
+    expect(messages).toEqual([expect.objectContaining({ type: "providersLoaded" })])
+    expect(internal.configProject("/window")).toBeUndefined()
+    panel.dispose()
+  })
+
+  it("waits for the cold backend on initial Settings catalog and MCP requests", async () => {
+    const gate = Promise.withResolvers<void>()
+    let connected = false
+    let reads = 0
+    const service = backend(async () => {
+      reads++
+      return catalog
+    })
+    const getClient = service.getClient
+    service.getClient = () => {
+      if (!connected) throw new Error("Not connected")
+      return getClient()
+    }
+    service.connect = async () => {
+      await gate.promise
+      connected = true
+    }
+    const panel = new KiloProvider({} as never, service as never, undefined, {
+      projectDirectory: "/settings-project",
+      settingsPanel: () => ({}),
+    })
+    const internal = panel as unknown as Internals
+    stub(internal)
+    const mcp = Promise.withResolvers<void>()
+    internal.fetchAndSendMcpBundles = async () => {
+      expect(connected).toBe(true)
+      mcp.resolve()
+    }
+    let receive!: (message: unknown) => Promise<void>
+    internal.setupWebviewMessageHandler({
+      onDidReceiveMessage(callback: typeof receive) {
+        receive = callback
+        return { dispose() {} }
+      },
+    })
+
+    const startup = internal.initializeConnection()
+    const providers = receive({ type: "requestProviders" })
+    const bundles = receive({ type: "requestMcpBundles" })
+    expect(reads).toBe(0)
+    gate.resolve()
+    await Promise.all([startup, providers, bundles, mcp.promise])
+
+    expect(reads).toBe(1)
+    panel.dispose()
+  })
+
+  it("recovers a failed first Settings catalog read without another connection event", async () => {
+    const requests: string[] = []
+    const service = backend(async ({ directory }) => {
+      requests.push(directory)
+      if (requests.length === 1) throw new Error("Catalog not ready")
+      return catalog
+    })
+    service.connect = async () => {
+      throw new Error("A catalog retry must not reconnect the shared backend")
+    }
+    const panel = new KiloProvider({} as never, service as never, undefined, {
+      projectDirectory: "/settings-project",
+      settingsPanel: () => ({}),
+    })
+    try {
+      const internal = panel as unknown as Internals
+      // The shared client has recovered; the panel still has its last local state.
+      internal.connectionState = "error"
+      const messages: unknown[] = []
+      panel.postMessage = (message) => void messages.push(message)
+      const scheduled: Array<() => void> = []
+      internal.settingsCatalogRetry.dispose()
+      internal.settingsCatalogRetry = createCatalogRetry({
+        refresh: () => void internal.fetchAndSendProviders(),
+        limit: 3,
+        schedule: (run) => {
+          scheduled.push(run)
+          return () => {}
+        },
+      })
+
+      await internal.fetchAndSendProviders()
+      expect(messages).toEqual([])
+      expect(scheduled).toHaveLength(1)
+
+      scheduled[0]!()
+      await internal.providersRefresh
+      expect(requests).toEqual(["/settings-project", "/settings-project"])
+      expect(messages).toEqual([
+        expect.objectContaining({ type: "providersLoaded", providers: { external } }),
+      ])
+      expect(scheduled).toHaveLength(1)
+    } finally {
+      panel.dispose()
+    }
+  })
+
   it("keeps native chat startup on the bound worktree", async () => {
     const reads: string[] = []
     const service = backend(async ({ directory }) => {

@@ -1,4 +1,5 @@
 import { Config } from "@/config/config"
+import * as ModelsRefresh from "@opencode-ai/core/kilocode/models-refresh" // kilocode_change
 import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { EffectBridge } from "@/effect/bridge"
 import { EventV2 } from "@opencode-ai/core/event"
@@ -91,12 +92,15 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
-      const result = yield* config.updateGlobal(ctx.payload)
+      const result = yield* config.updateGlobal(ctx.payload, ctx.query) // kilocode_change
       // kilocode_change start
       if (result.changed && ctx.query.dispose !== false) {
         yield* bridge.run(
           disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }).pipe(Effect.catchCause(() => Effect.void)),
         )
+      }
+      if (result.changed && ctx.query.dispose === false && (ctx.payload.provider || ctx.payload.enabled_providers || ctx.payload.disabled_providers)) {
+        yield* ModelsRefresh.notify()
       }
       // kilocode_change end
       return result.info

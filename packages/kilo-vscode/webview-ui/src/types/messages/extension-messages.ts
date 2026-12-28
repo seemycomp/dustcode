@@ -1682,6 +1682,11 @@ export interface McpStatusLoadedMessage {
   status: Record<string, McpStatusEntry>
 }
 
+export interface McpToggleSettledMessage {
+  type: "mcpToggleSettled"
+  name: string
+}
+
 /** The status tags an MCP sign-in attempt can resolve to: the CLI's `McpStatus` tags, plus client-synthesized `cancelled`/`timeout` and HTTP-derived `unsupported`/`not_found`. */
 export type McpAuthStatus =
   | "connected"
@@ -1994,6 +1999,7 @@ export type ExtensionMessage =
   | BrowserSettingsLoadedMessage
   | ClaudeCompatSettingLoadedMessage
   | ConfigLoadedMessage
+  | { type: "settingsConfigLoadFailed" }
   | ConfigUpdatedMessage
   | ConfigUpdateFailedMessage
   | SettingsSaveResultMessage
@@ -2117,6 +2123,7 @@ export type ExtensionMessage =
   | ContinueInWorktreeProgressMessage
   | WorktreeStatsLoadedMessage
   | McpStatusLoadedMessage
+  | McpToggleSettledMessage
   | McpAuthStateMessage
   | McpAuthResultMessage
   | McpBundlesMessage

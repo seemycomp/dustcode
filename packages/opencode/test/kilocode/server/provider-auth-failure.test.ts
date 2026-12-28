@@ -6,7 +6,6 @@ import { HttpClient, HttpRouter } from "effect/unstable/http"
 import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi"
 import { Auth } from "../../../src/auth"
 import { KiloViewers } from "../../../src/kilocode/presence/service"
-import { InstanceStore } from "../../../src/project/instance-store"
 import { Session } from "../../../src/session/session"
 import { ModelCache } from "../../../src/provider/model-cache"
 import { Provider } from "../../../src/provider/provider"
@@ -92,13 +91,6 @@ const layer = HttpRouter.serve(
               ),
       }),
       Layer.mock(ProviderAuth.Service)({}),
-      Layer.mock(ModelCache.Service)({
-        failedProviders: () => Effect.succeed(state.failed),
-        getFailure: (providerID: string) =>
-          Effect.succeed(
-            providerID === "kilo" && state.failed.includes("kilo") ? { kind: "unauthorized" as const, status: 401 } : undefined,
-          ),
-      }),
       Layer.mock(Auth.Service)({
         get: () =>
           Effect.suspend(() => {
@@ -131,7 +123,13 @@ const layer = HttpRouter.serve(
 ).pipe(
   Layer.provide([
     Layer.mock(ModelsDev.Service)({ get: () => Effect.succeed(catalogs) }),
-    Layer.mock(InstanceStore.Service)({}),
+    Layer.mock(ModelCache.Service)({
+      failedProviders: () => Effect.succeed(state.failed),
+      getFailure: (providerID: string) =>
+        Effect.succeed(
+          providerID === "kilo" && state.failed.includes("kilo") ? { kind: "unauthorized" as const, status: 401 } : undefined,
+        ),
+    }),
     Layer.mock(Session.Service)({}),
     Layer.mock(KiloViewers.Service)({}),
   ]),

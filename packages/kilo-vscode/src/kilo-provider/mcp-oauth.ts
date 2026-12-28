@@ -1,5 +1,4 @@
 import * as vscode from "vscode"
-import type { KiloClient } from "@kilocode/sdk/v2/client"
 import { t } from "../services/i18n"
 import type { McpAuthResult } from "../services/mcp-auth"
 
@@ -53,34 +52,4 @@ export function notifySignInResult(name: string, result: McpAuthResult): void {
 /** Shown when `McpAuthService.reset` fails to clear stored credentials. */
 export function notifyResetFailed(name: string): void {
   void vscode.window.showErrorMessage(t("mcp.auth.resetFailed", { name }))
-}
-
-export async function connectMcpServer(
-  client: KiloClient,
-  name: string,
-  directory: string,
-  refreshStatus: () => Promise<void>,
-): Promise<void> {
-  try {
-    await client.mcp.connect({ name, directory })
-    await refreshStatus()
-  } catch (error) {
-    console.error("[Dustcode] Failed to connect MCP:", name, error)
-    await refreshStatus()
-  }
-}
-
-export async function disconnectMcpServer(
-  client: KiloClient,
-  name: string,
-  directory: string,
-  refreshStatus: () => Promise<void>,
-): Promise<void> {
-  try {
-    await client.mcp.disconnect({ name, directory })
-    await refreshStatus()
-  } catch (error) {
-    console.error("[Dustcode] Failed to disconnect MCP:", name, error)
-    await refreshStatus()
-  }
 }

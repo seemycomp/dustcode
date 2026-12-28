@@ -27,6 +27,7 @@ export interface TabBarProps {
   bindings: () => Record<string, string>
   selection: () => string | null
   empty: () => boolean
+  canAddTab: () => boolean
   collapsed: boolean
   onToggleSidebar: () => void
   scroll: { setRef: (el: HTMLDivElement) => void; showLeft: () => boolean; showRight: () => boolean }
@@ -81,6 +82,9 @@ export const TabBar: Component<TabBarProps> = (props) => (
         <div class="am-tab-leading">
           <SidebarToggleButton collapsed={props.collapsed} onClick={props.onToggleSidebar} />
         </div>
+        <Show when={props.canAddTab()}>
+          <div class="am-tab-add-wrap">{props.newTab()}</div>
+        </Show>
       </div>
     }
   >
@@ -113,7 +117,7 @@ export const TabBar: Component<TabBarProps> = (props) => (
           </div>
           <div class={`am-tab-fade am-tab-fade-right ${props.scroll.showRight() ? "am-tab-fade-visible" : ""}`} />
         </div>
-        <Show when={props.selection() !== null}>
+        <Show when={props.canAddTab()}>
           <div class="am-tab-add-wrap">
             <div class="am-tab-add-separator" />
             {props.newTab()}

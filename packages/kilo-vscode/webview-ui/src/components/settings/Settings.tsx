@@ -36,6 +36,7 @@ import { isRunningStatus } from "../../../../src/session-status"
 const DisplayTab = lazy(() => import("./DisplayTab"))
 const ProvidersTab = lazy(() => import("./ProvidersTab"))
 const AgentBehaviourTab = lazy(() => import("./AgentBehaviourTab"))
+const HooksTab = lazy(() => import("./HooksTab"))
 const AutoApproveTab = lazy(() => import("./AutoApproveTab"))
 const BrowserTab = lazy(() => import("./BrowserTab"))
 const CheckpointsTab = lazy(() => import("./CheckpointsTab"))
@@ -269,7 +270,7 @@ const Settings: Component<SettingsProps> = (props) => {
   const server = useServer()
   const language = useLanguage()
   const vscode = useVSCode()
-  const { loading, isDirty, saving, saveError, saveConfig, discardConfig, features } = useConfig()
+  const { loading, loadFailed, isDirty, saving, saveError, saveConfig, discardConfig, features } = useConfig()
   const session = useSession()
   const [active, setActive] = createSignal(props.tab ?? "models")
   const [errorExpanded, setErrorExpanded] = createSignal(false)
@@ -372,13 +373,22 @@ const Settings: Component<SettingsProps> = (props) => {
         <Button variant="secondary" size="small" icon="edit" onClick={() => open("global")}>
           {language.t("settings.openGlobalConfig")}
         </Button>
-        <Tooltip value={language.t("common.reloadDescription")} placement="bottom">
-          <Button variant="secondary" size="small" onClick={() => vscode.postMessage({ type: "reload" })}>
+        <Tooltip value={language.t("settings.config.refreshDescription")} placement="bottom">
+          <Button variant="secondary" size="small" onClick={() => vscode.postMessage({ type: "refreshSettings" })}>
             <Icon name="reload" size="small" />
-            {language.t("common.reload")}
+            {language.t("settings.config.refresh")}
           </Button>
         </Tooltip>
       </div>
+
+      <Show when={loadFailed?.() || server.connectionState() === "error"}>
+        <div class="settings-save-bar" role="status">
+          <span>{language.t("settings.config.loadFailed")}</span>
+          <Button variant="secondary" size="small" onClick={() => vscode.postMessage({ type: "retryConnection" })}>
+            {language.t("common.retry")}
+          </Button>
+        </div>
+      </Show>
 
       {/* Settings tabs */}
       <Tabs
@@ -416,6 +426,10 @@ const Settings: Component<SettingsProps> = (props) => {
           <Tabs.Trigger value="agentBehaviour" aria-label={language.t("settings.agentBehaviour.title")}>
             <Icon name="brain" />
             <span class="label">{language.t("settings.agentBehaviour.title")}</span>
+          </Tabs.Trigger>
+          <Tabs.Trigger value="hooks" aria-label={language.t("settings.hooks.title")}>
+            <Icon name="console" />
+            <span class="label">{language.t("settings.hooks.title")}</span>
           </Tabs.Trigger>
           <Tabs.Trigger value="autoApprove" aria-label={language.t("settings.autoApprove.title")}>
             <Icon name="checklist" />
@@ -497,6 +511,10 @@ const Settings: Component<SettingsProps> = (props) => {
             focus={props.focus}
             onNavigationConsumed={props.onAgentBehaviourNavigationConsumed}
           />
+        </Tabs.Content>
+        <Tabs.Content value="hooks">
+          <h3>{language.t("settings.hooks.title")}</h3>
+          <HooksTab />
         </Tabs.Content>
         <Tabs.Content value="autoApprove">
           <h3>{language.t("settings.autoApprove.title")}</h3>

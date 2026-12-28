@@ -8,6 +8,7 @@ import { Dialog } from "@kilocode/kilo-ui/dialog"
 import { useDialog } from "@kilocode/kilo-ui/context/dialog"
 import { useConfig } from "../../context/config"
 import { useLanguage } from "../../context/language"
+import { useServer } from "../../context/server"
 import { useVSCode } from "../../context/vscode"
 import type { AutoCleanupStateLoadedMessage, ExtensionMessage } from "../../types/messages"
 import { CleanupPoll } from "./cleanup"
@@ -22,6 +23,7 @@ function days(value: unknown, fallback: number): number {
 const CheckpointsTab: Component = () => {
   const { config, isDirty, updateConfig } = useConfig()
   const language = useLanguage()
+  const server = useServer()
   const vscode = useVSCode()
   const dialog = useDialog()
   const [state, setState] = createSignal<AutoCleanupStateLoadedMessage>({ type: "autoCleanupStateLoaded", last: null })
@@ -165,7 +167,7 @@ const CheckpointsTab: Component = () => {
             <Button
               variant="secondary"
               size="normal"
-              disabled={running() || isDirty() || !enabled()}
+              disabled={server.connectionState() !== "connected" || running() || isDirty() || !enabled()}
               onClick={confirmRun}
             >
               <Show when={running()}>
@@ -177,7 +179,7 @@ const CheckpointsTab: Component = () => {
               <Button
                 variant="ghost"
                 size="normal"
-                disabled={state().progress?.phase === "cancelling"}
+                disabled={server.connectionState() !== "connected" || state().progress?.phase === "cancelling"}
                 onClick={() => poll.stop()}
               >
                 {language.t("settings.autoCleanup.stop")}

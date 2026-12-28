@@ -55,7 +55,10 @@ export function createMcpAuth(deps: Deps) {
     accept: (message: ExtensionMessage): boolean => {
       if (message.type === "mcpStatusLoaded") {
         setStatus(message.status)
-        setLoading(null)
+        return true
+      }
+      if (message.type === "mcpToggleSettled") {
+        setLoading((name) => (name === message.name ? null : name))
         return true
       }
       if (message.type === "mcpAuthState") {

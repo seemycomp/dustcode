@@ -106,6 +106,42 @@ it("folds a long Read/Grep sequence while its final answer is still streaming", 
   }
 }, 120000)
 
+it("keeps all activity for a prompt in one work disclosure after automatic compaction", async () => {
+  const { browser, server } = await createFixture()
+  try {
+    const page = await browser.newPage({ viewport: { width: 420, height: 850 } })
+    await page.goto(`${server.url}?working&read-grep&after-compaction`)
+    const list = page.locator(".message-list-turns")
+    const tools = list.locator('[data-part-id^="lookup-"]')
+    await check(tools).toHaveCount(20)
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixtureAnswer")))
+    const summary = list.getByRole("button", { name: "Worked for 4s", exact: true })
+    const final = list.getByText("Compact context replaces older history with a summary.", { exact: true })
+    const progress = list.getByText("Wrapping up the work.", { exact: true })
+    const compact = list.locator('[data-row-key="auto-compact:compaction"]')
+    await check(list).toHaveAttribute("data-direct-count", "3")
+    await check(final).toBeVisible()
+    await check(summary).toHaveAttribute("aria-expanded", "false")
+    await check(tools).toHaveCount(0)
+    await check(progress).toHaveCount(0)
+    await check(compact).toHaveCount(0)
+
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixtureStatus", { detail: { type: "idle" } })))
+    await check(page.locator('[data-slot="message-list-working"]')).toHaveCount(0)
+    await check(list.locator('[data-row="work"]')).toHaveCount(1)
+    await check(tools).toHaveCount(0)
+    await check(progress).toHaveCount(0)
+    await summary.click()
+    await check(tools).toHaveCount(20)
+    await check(progress).toBeVisible()
+    await check(compact).toBeVisible()
+    await check(final).toBeVisible()
+  } finally {
+    await browser.close()
+    await server.stop(true)
+  }
+}, 120000)
+
 it("keeps Stop available after the main turn ends until this session's background agent finishes", async () => {
   const { browser, server } = await createFixture()
   try {

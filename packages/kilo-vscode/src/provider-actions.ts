@@ -181,6 +181,7 @@ export function buildActionContext(
   dir: string,
   refresh: () => Promise<void>,
   current: () => boolean,
+  refreshSettings?: () => Promise<void>,
 ): ActionContext {
   return {
     current,
@@ -188,15 +189,8 @@ export function buildActionContext(
     postMessage: post,
     getErrorMessage: errFn,
     workspaceDir: dir,
-    disposeGlobal: async (reason: string) => {
-      // Wait for the server to finish disposing before refreshing providers.
-      // Shared State.dispose() now has a hard per-disposer timeout, so this
-      // wait is bounded without needing a client-side timeout here.
-      await client.global.dispose().catch((error: unknown) => {
-        console.warn(`[Dustcode] KiloProvider: global.dispose() after ${reason} failed:`, error)
-      })
-    },
     fetchAndSendProviders: refresh,
+    refreshSettings,
   }
 }
 
@@ -258,8 +252,8 @@ interface ActionContext {
   postMessage: PostMessage
   getErrorMessage: GetErrorMessage
   workspaceDir: string
-  disposeGlobal: (reason: string) => Promise<void>
   fetchAndSendProviders: () => Promise<void>
+  refreshSettings?: () => Promise<void>
 }
 
 function postError(
@@ -301,6 +295,7 @@ async function configs(ctx: ActionContext) {
 }
 
 async function refreshConfig(ctx: ActionContext, setCachedConfig: SetCachedConfig) {
+  if (ctx.refreshSettings) return ctx.refreshSettings()
   const [{ data: config }, { data: global }] = await Promise.all([
     ctx.client.config.get({ directory: ctx.workspaceDir }, { throwOnError: true }),
     ctx.client.global.config.get({ throwOnError: true }),
@@ -312,7 +307,7 @@ async function refreshConfig(ctx: ActionContext, setCachedConfig: SetCachedConfi
 }
 
 async function saveGlobal(ctx: ActionContext, config: Config) {
-  await ctx.client.global.config.update({ config }, { throwOnError: true })
+  await ctx.client.global.config.update({ config, dispose: false }, { throwOnError: true })
 }
 
 async function saveProject(ctx: ActionContext, config: Config) {
@@ -321,7 +316,7 @@ async function saveProject(ctx: ActionContext, config: Config) {
 
 async function removeAuth(ctx: ActionContext, id: string, configured: boolean) {
   try {
-    await ctx.client.auth.remove({ providerID: id }, { throwOnError: true })
+    await ctx.client.auth.remove({ providerID: id, dispose: false }, { throwOnError: true })
   } catch (err) {
     if (!configured) throw err
     console.warn(`[Dustcode] auth.remove failed for configured provider ${id} (non-fatal):`, err)
@@ -358,8 +353,7 @@ export async function connectProvider(
   try {
     const meta = cleanMetadata(metadata)
     const auth = meta ? { type: "api" as const, key: apiKey, metadata: meta } : { type: "api" as const, key: apiKey }
-    await ctx.client.auth.set({ providerID: id, auth }, { throwOnError: true })
-    await ctx.disposeGlobal(`provider connect (${id})`)
+    await ctx.client.auth.set({ providerID: id, auth, dispose: false }, { throwOnError: true })
     await ctx.fetchAndSendProviders()
     ctx.postMessage({ type: "providerConnected", requestId, providerID: id })
   } catch (error) {
@@ -411,7 +405,6 @@ export async function completeProviderOAuth(
       { providerID: id, method, code, directory: ctx.workspaceDir },
       { throwOnError: true },
     )
-    await ctx.disposeGlobal(`provider oauth (${id})`)
     await ctx.fetchAndSendProviders()
     ctx.postMessage({ type: "providerConnected", requestId, providerID: id })
   } catch (error) {
@@ -453,7 +446,6 @@ export async function disconnectProvider(
       await removeConfigured(ctx, id, config.global, config.merged)
     }
 
-    await ctx.disposeGlobal(`provider disconnect (${id})`)
     if (configured) await refreshConfig(ctx, setCachedConfig)
     await ctx.fetchAndSendProviders()
     ctx.postMessage({ type: "providerDisconnected", requestId, providerID: id })
@@ -482,14 +474,6 @@ export async function saveCustomProvider(
   }
 
   const refresh = async () => {
-    // Acknowledge persistence before tearing down instances, then reload only
-    // after that barrier so the UI cannot republish stale provider state.
-    try {
-      await ctx.client.global.dispose({ throwOnError: true })
-    } catch (error) {
-      console.warn(`[Dustcode] Disposal after custom provider save (${id}) failed:`, error)
-      return
-    }
     await Promise.all([
       refreshConfig(ctx, setCachedConfig).catch((error: unknown) => {
         console.warn(`[Dustcode] Config refresh after custom provider save (${id}) failed:`, error)

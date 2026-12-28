@@ -161,7 +161,7 @@ describe("Extension — package.json command sync", () => {
     expect(create).toMatchObject({
       key: "ctrl+shift+t",
       mac: "cmd+shift+t",
-      when: "activeWebviewPanelId == 'dustcode.AgentManagerPanel' && !dustcode.agentManagerSideTerminalFocused",
+      when: "(activeWebviewPanelId == 'dustcode.AgentManagerPanel' || focusedView == 'dustcode.SidebarProvider') && !dustcode.agentManagerSideTerminalFocused",
     })
     expect(sessionCreate).toMatchObject({
       key: "ctrl+t",

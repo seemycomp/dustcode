@@ -77,7 +77,7 @@ export const GoalReportTool = Tool.define(
         return {
           title: `Goal reported ${input.status}`,
           output:
-            "Report recorded for this turn. Give your final response now. The Goal state is saved only if this execution remains current and finishes without an error or rejected request.",
+            "Report recorded for this turn. Give your final response now. The Goal state is saved only if this execution remains current and finishes without an error or rejected request. A completion report is subject to required local checks, if configured.",
           metadata: { status: input.status, reason },
         }
       }),

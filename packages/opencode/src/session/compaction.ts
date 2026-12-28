@@ -11,6 +11,7 @@ import { SessionProcessor } from "./processor"
 import { Agent } from "@/agent/agent"
 import { Plugin } from "@/plugin"
 import { Config } from "@/config/config"
+import * as Hooks from "@/kilocode/hooks" // kilocode_change
 import { NotFoundError } from "@/storage/storage"
 
 import { Effect, Layer, Context } from "effect"
@@ -218,6 +219,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const config = yield* Config.Service
+    const hooks = yield* Hooks.Service // kilocode_change
     const session = yield* Session.Service
     const agents = yield* Agent.Service
     const plugin = yield* Plugin.Service
@@ -341,7 +343,8 @@ const layer = Layer.effect(
             msg.info.finish !== "error" &&
             !msg.info.error &&
             (!msg.info.summary || summary)
-          ) steps++
+          )
+            steps++
         }
         if (turns < 2 && (!recent || steps <= 2)) continue
         if (summary) break loop
@@ -445,11 +448,20 @@ const layer = Layer.effect(
         ? { head: available, tail_start_id: undefined }
         : yield* select({ messages: available, cfg, model })
       // kilocode_change end
+      // kilocode_change start - declarative pre-compaction hook context
+      const trigger = input.auto ? "auto" : "manual"
+      const hook = yield* hooks.run({
+        event: "PreCompact",
+        sessionID: input.sessionID,
+        match: trigger,
+        data: { trigger },
+      })
+      // kilocode_change end
       // Allow plugins to inject context or replace compaction prompt.
       const compacting = yield* plugin.trigger(
         "experimental.session.compacting",
         { sessionID: input.sessionID },
-        { context: [], prompt: undefined },
+        { context: hook.context, prompt: undefined }, // kilocode_change
       )
       const msgs = structuredClone(selected.head)
       yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
@@ -855,6 +867,7 @@ export const node = LayerNode.make({
   layer,
   deps: [
     Config.node,
+    Hooks.node, // kilocode_change
     Session.node,
     Agent.node,
     Plugin.node,

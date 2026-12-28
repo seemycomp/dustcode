@@ -50,9 +50,16 @@ const ProvidersTab: Component = () => {
       when={!config.loading() && provider.status() === "loaded" && provider.scope()}
       keyed
       fallback={
-        <p role="status">
-          {language.t(provider.status() === "unavailable" ? "dialog.model.loadFailed" : "common.loading")}
-        </p>
+        <>
+          <p role="status">
+            {language.t(provider.status() === "unavailable" ? "dialog.model.loadFailed" : "common.loading")}
+          </p>
+          <Show when={provider.status() === "unavailable"}>
+            <Button size="small" variant="secondary" onClick={() => vscode.postMessage({ type: "requestProviders", refresh: true })}>
+              {language.t("common.retry")}
+            </Button>
+          </Show>
+        </>
       }
     >
       {(scope) => <ProviderRows scope={scope} action={action} />}

@@ -591,3 +591,135 @@
 [data-component="card"]:has(.settings-search-flash) {
   overflow-clip-margin: 6px;
 }
+.hooks-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+  container: hooks-settings / inline-size;
+}
+
+.hooks-settings p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--vscode-descriptionForeground);
+}
+
+.hooks-settings-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hooks-toolbar {
+  justify-content: space-between;
+}
+
+.hooks-grid[data-component="card"] {
+  padding: 0;
+}
+
+.hooks-grid-row {
+  display: grid;
+  grid-template-columns:
+    minmax(9.75rem, 1fr) minmax(9rem, 1.6fr) minmax(4.5rem, 0.45fr) minmax(4.5rem, 0.7fr) minmax(7rem, 1fr)
+    auto;
+  align-items: start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-block-end: 1px solid var(--border-weak-base);
+}
+
+.hooks-grid-row:last-child {
+  border-block-end: 0;
+}
+
+.hooks-grid-head {
+  color: var(--text-weak-base);
+  font-weight: 600;
+}
+
+.hooks-grid-row > * {
+  min-inline-size: 0;
+}
+
+.hooks-grid-row code,
+.hooks-approval code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.hooks-grid-edit [data-slot="input-label"] {
+  font-size: var(--kilo-font-size-12);
+}
+
+.hooks-grid-edit [data-component="input"] textarea[data-slot="input-input"] {
+  height: 32px;
+  overflow-y: auto;
+  resize: vertical;
+}
+
+.hooks-event {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.hooks-event-picker [data-slot="select-select-item-copy"] {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.hooks-event-picker [data-slot="select-select-item-description"] {
+  padding-inline-start: 17px;
+  font-size: var(--kilo-font-size-11);
+  font-weight: normal;
+  white-space: normal;
+}
+
+.hooks-grid .hooks-grid-empty {
+  padding: 12px 10px;
+}
+
+.hooks-approvals > summary {
+  cursor: pointer;
+}
+
+.hooks-approvals > :not(summary) {
+  margin-block-start: 8px;
+}
+
+@container hooks-settings (width >= 720px) {
+  .hooks-grid-edit [data-slot="input-label"] {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@container hooks-settings (width < 720px) {
+  .hooks-grid-head {
+    display: none;
+  }
+
+  .hooks-grid-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hooks-grid-edit > :nth-child(2),
+  .hooks-grid-row > :last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container hooks-settings (width < 350px) {
+  .hooks-grid-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

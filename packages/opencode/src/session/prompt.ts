@@ -23,6 +23,7 @@ import { KiloReference } from "@/kilocode/reference/contains" // kilocode_change
 import { KiloReadObject } from "@/kilocode/tool/read-object" // kilocode_change
 import { isInterrupted } from "@/kilocode/effect/cause" // kilocode_change
 import * as SandboxPolicy from "@/kilocode/sandbox/policy" // kilocode_change
+import * as Hooks from "@/kilocode/hooks" // kilocode_change
 import { CommandTimeout } from "@/kilocode/command-timeout" // kilocode_change
 import { Suggestion } from "@/kilocode/suggestion" // kilocode_change
 import { Question } from "@/question" // kilocode_change
@@ -172,6 +173,8 @@ export const layer = Layer.effect(
     const plugin = yield* Plugin.Service
     const commands = yield* Command.Service
     const config = yield* Config.Service
+    const hooks = yield* Hooks.Service // kilocode_change
+    const started = yield* InstanceState.make(() => Effect.succeed(new Map<SessionID, string[]>())) // kilocode_change
     const permission = yield* Permission.Service
     const question = yield* Question.Service // kilocode_change - dismiss superseded pending questions through the shared service
     const fsys = yield* FSUtil.Service
@@ -206,6 +209,33 @@ export const layer = Layer.effect(
 
     // kilocode_change start
     const control = yield* KiloSessionControl.make
+    const admissions = yield* InstanceState.make(() => Effect.succeed(new Map<SessionID, Set<AbortController>>()))
+    const submit = Effect.fnUntraced(function* (id: SessionID, text: string, ticket: KiloSessionControl.Ticket) {
+      const pending = yield* InstanceState.get(admissions)
+      if (!ticket.current()) return yield* Effect.interrupt
+      const abort = new AbortController()
+      const active = pending.get(id) ?? new Set<AbortController>()
+      pending.set(id, active)
+      active.add(abort)
+      const result = yield* hooks
+        .run({
+          event: "UserPromptSubmit",
+          sessionID: id,
+          signal: abort.signal,
+          data: { prompt: text },
+        })
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              active.delete(abort)
+              if (!active.size) pending.delete(id)
+            }),
+          ),
+        )
+      if (abort.signal.aborted || !ticket.current()) return yield* Effect.interrupt
+      if (result.block) return yield* Effect.die(new Hooks.Blocked("UserPromptSubmit", result.block))
+      return result.context
+    })
     const cancel: (
       sessionID: SessionID,
       scope?: KiloSessionControl.AbortScope,
@@ -223,11 +253,21 @@ export const layer = Layer.effect(
         drain,
         events,
         cancel: state.cancel,
-        stop: (id, work) => control.stop(id, goals.pause(id, preserve && id === sessionID).pipe(Effect.andThen(work))),
+        stop: (id, work) =>
+          control.stop(
+            id,
+            Effect.gen(function* () {
+              const pending = yield* InstanceState.get(admissions)
+              for (const hook of pending.get(id) ?? []) hook.abort()
+              yield* goals.pause(id, preserve && id === sessionID)
+              yield* work
+            }),
+          ),
       })
     })
     const goals = yield* Goal.make({
       control,
+      check: (sessionID) => hooks.run({ event: "GoalComplete", sessionID }),
       cancel: (id, preserve) => cancel(id, "tree", preserve),
       create: (input) => prepare(input, true).pipe(Effect.scoped),
       prompt: (input, ticket) => prompt(input, ticket),
@@ -1451,9 +1491,22 @@ export const layer = Layer.effect(
         // kilocode_change - a real user message takes priority over an active goal
         // for its turn but must not pause the goal; the goal loop resumes after it.
         const human = input.parts.some((part) => part.type !== "text" || !part.synthetic)
-        const ticket = prior ?? (yield* control.begin(input.sessionID, input.noReply !== true && human))
-        // kilocode_change end
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+        const admission = prior ?? (yield* control.begin(input.sessionID, false))
+        if (!prior && human && !input.noReply && !session.parentID) {
+          const context = yield* submit(
+            input.sessionID,
+            input.parts.flatMap((part) => (part.type === "text" && !part.synthetic ? [part.text] : [])).join("\n"),
+            admission,
+          )
+          if (context.length)
+            input = {
+              ...input,
+              parts: [...input.parts, { type: "text", synthetic: true, text: context.join("\n\n") }],
+            }
+        }
+        const ticket = prior ?? (yield* control.begin(input.sessionID, input.noReply !== true && human, admission))
+        // kilocode_change end
         yield* revert.cleanup(session)
         // kilocode_change start - recover interrupted Kilo turns before accepting a follow-up
         yield* KiloSessionPrompt.recoverDanglingAssistant({ sessionID: input.sessionID, status, sessions })
@@ -1552,6 +1605,25 @@ export const layer = Layer.effect(
       let structured: unknown
       let step = 0
       const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
+      // kilocode_change start - run Stop for successful primary turns, with at most one follow-up
+      let followup: string | undefined
+      let continued = false
+      const stop = Effect.fnUntraced(function* (parts: readonly MessageV2.Part[]) {
+        if (session.parentID || KiloSessionPromptQueue.hasFollowup(sessionID)) return false
+        const result = yield* hooks.run({
+          event: "Stop",
+          sessionID,
+          data: {
+            stop_hook_active: continued,
+            last_assistant_message: parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+          },
+        })
+        if (continued || !result.block || KiloSessionPromptQueue.hasFollowup(sessionID)) return false
+        continued = true
+        followup = result.block
+        return true
+      })
+      // kilocode_change end
 
       while (true) {
         yield* status.set(sessionID, { type: "busy" })
@@ -1633,20 +1705,32 @@ export const layer = Layer.effect(
               callID: orphan.callID,
             })
           }
-          yield* Effect.logInfo("exiting loop", { "session.id": sessionID })
-          break
+          // kilocode_change start - a Stop hook can ask the model to continue once
+          if (lastAssistant.error || lastAssistant.summary || !(yield* stop(lastAssistantMsg?.parts ?? []))) {
+            yield* Effect.logInfo("exiting loop", { "session.id": sessionID })
+            break
+          }
+          // kilocode_change end
         }
 
         step++
+        // kilocode_change start - attach startup context once per session and retain it across turns
+        const seen = yield* InstanceState.get(started)
+        if (!seen.has(sessionID) && !session.parentID) {
+          const source = input.resume || lastAssistant ? "resume" : "startup"
+          const result = yield* hooks.run({ event: "SessionStart", sessionID, match: source, data: { source } })
+          seen.set(sessionID, result.context)
+        }
+        // kilocode_change end
 
         const task = tasks.pop()
         // kilocode_change start - Stop during lookup precedes compaction.process's interrupt handler
         const lookup = getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
-        const model = yield* (task?.type === "compaction"
+        const model = yield* task?.type === "compaction"
           ? lookup.pipe(
               Effect.onInterrupt(() => sessions.removePart({ sessionID, messageID: task.messageID, partID: task.id })),
             )
-          : lookup)
+          : lookup
         // kilocode_change end
 
         if (task?.type === "subtask") {
@@ -1772,6 +1856,7 @@ export const layer = Layer.effect(
             : undefined
           // kilocode_change end
           const tools = yield* SessionTools.resolve({
+            hooks, // kilocode_change
             agent,
             session,
             model,
@@ -1808,11 +1893,11 @@ export const layer = Layer.effect(
           }
 
           if (step === 1)
-          // kilocode_change start - summary writes retain execution admission
-          yield* KiloRunner.fork(
-            summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope)),
-            drain.hold(sessionID),
-          )
+            // kilocode_change start - summary writes retain execution admission
+            yield* KiloRunner.fork(
+              summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope)),
+              drain.hold(sessionID),
+            )
           // kilocode_change end
 
           yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
@@ -1856,6 +1941,9 @@ export const layer = Layer.effect(
             ...(mcpInstructions ? [mcpInstructions] : []),
             ...(skills ? [skills] : []),
           ]
+          system.push(...(seen.get(sessionID) ?? [])) // kilocode_change
+          const reason = followup // kilocode_change
+          followup = undefined // kilocode_change
           const format = lastUser.format ?? { type: "text" as const }
           if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
           const result = yield* handle.process({
@@ -1870,6 +1958,7 @@ export const layer = Layer.effect(
             messages: [
               ...modelMsgs,
               ...KiloSessionContinuation.context(!!input.resume && step === 1), // kilocode_change
+              ...(reason ? [{ role: "user" as const, content: `Stop hook requested a follow-up: ${reason}` }] : []), // kilocode_change
               ...(isLastStep ? [{ role: "user" as const, content: MAX_STEPS_PROMPT }] : []), // kilocode_change - avoid provider-incompatible assistant prefill
             ],
             tools,
@@ -1893,6 +1982,15 @@ export const layer = Layer.effect(
             handle.message.structured = structured
             handle.message.finish = handle.message.finish ?? "stop"
             yield* sessions.updateMessage(handle.message)
+            // kilocode_change start - structured output has its own successful completion path
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(
+              Effect.provideService(Database.Service, database),
+            )
+            if (yield* stop(parts)) {
+              structured = undefined
+              return "continue" as const
+            }
+            // kilocode_change end
             return "break" as const
           }
 
@@ -2367,6 +2465,11 @@ export const layer = Layer.effect(
       }
       // kilocode_change start
       if (!ticket.current()) return yield* Effect.interrupt
+      const context = yield* submit(
+        input.sessionID,
+        `/${input.command}${input.arguments ? ` ${input.arguments}` : ""}`,
+        ticket,
+      )
       yield* goals.pause(input.sessionID)
       // kilocode_change end
       const agentName = cmd.agent ?? input.agent
@@ -2499,7 +2602,7 @@ export const layer = Layer.effect(
           messageID: input.messageID,
           model: userModel,
           agent: userAgent,
-          parts,
+          parts: context.length ? [...parts, { type: "text", synthetic: true, text: context.join("\n\n") }] : parts,
           variant: isSubtask ? input.variant : variant, // kilocode_change
           snapshotInitialization: input.snapshotInitialization, // kilocode_change
         },
@@ -2678,6 +2781,7 @@ export const node = LayerNode.make({
     Plugin.node,
     Command.node,
     Config.node,
+    Hooks.node, // kilocode_change
     Permission.node,
     FSUtil.node,
     MCP.node,

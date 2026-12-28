@@ -7206,6 +7206,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/InvalidRequestError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
                     }
                   ]
                 }
@@ -7785,6 +7788,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/InvalidRequestError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
                     }
                   ]
                 }
@@ -8341,6 +8347,9 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
                     },
                     {
                       "$ref": "#/components/schemas/InvalidRequestError"
@@ -36621,6 +36630,322 @@
           },
           "shared_agent_board": {
             "type": "boolean"
+          },
+          "hooks": {
+            "type": "object",
+            "properties": {
+              "SessionStart": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "matcher": {
+                      "type": "string"
+                    },
+                    "hooks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": ["command"]
+                          },
+                          "command": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "timeout": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0
+                          },
+                          "workspace": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["type", "command"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["hooks"],
+                  "additionalProperties": false
+                }
+              },
+              "UserPromptSubmit": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "matcher": {
+                      "type": "string"
+                    },
+                    "hooks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": ["command"]
+                          },
+                          "command": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "timeout": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0
+                          },
+                          "workspace": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["type", "command"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["hooks"],
+                  "additionalProperties": false
+                }
+              },
+              "PreToolUse": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "matcher": {
+                      "type": "string"
+                    },
+                    "hooks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": ["command"]
+                          },
+                          "command": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "timeout": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0
+                          },
+                          "workspace": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["type", "command"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["hooks"],
+                  "additionalProperties": false
+                }
+              },
+              "PostToolUse": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "matcher": {
+                      "type": "string"
+                    },
+                    "hooks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": ["command"]
+                          },
+                          "command": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "timeout": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0
+                          },
+                          "workspace": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["type", "command"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["hooks"],
+                  "additionalProperties": false
+                }
+              },
+              "PostToolUseFailure": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "matcher": {
+                      "type": "string"
+                    },
+                    "hooks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": ["command"]
+                          },
+                          "command": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "timeout": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0
+                          },
+                          "workspace": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["type", "command"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["hooks"],
+                  "additionalProperties": false
+                }
+              },
+              "Stop": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "matcher": {
+                      "type": "string"
+                    },
+                    "hooks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": ["command"]
+                          },
+                          "command": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "timeout": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0
+                          },
+                          "workspace": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["type", "command"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["hooks"],
+                  "additionalProperties": false
+                }
+              },
+              "GoalComplete": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "matcher": {
+                      "type": "string"
+                    },
+                    "hooks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": ["command"]
+                          },
+                          "command": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "timeout": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0
+                          },
+                          "workspace": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["type", "command"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["hooks"],
+                  "additionalProperties": false
+                }
+              },
+              "PreCompact": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "matcher": {
+                      "type": "string"
+                    },
+                    "hooks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": ["command"]
+                          },
+                          "command": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "timeout": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0
+                          },
+                          "workspace": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["type", "command"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["hooks"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "hook_trusted_projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "indexing": {
             "$ref": "#/components/schemas/IndexingConfig"

@@ -32,7 +32,7 @@ import {
 } from "../utils/config-utils"
 import { splitConfigByScope } from "../utils/config-scope"
 
-function has(value: Record<string, unknown>) {
+function has(value: object) {
   return Object.keys(value).length > 0
 }
 
@@ -46,12 +46,14 @@ interface ConfigContextValue {
   globalConfig: Accessor<Config>
   globalDraft: Accessor<Partial<Config>>
   projectConfig: Accessor<Config>
+  configBindings: Accessor<{ global?: SettingsConfigBinding; project?: SettingsConfigBinding }>
   collections: Accessor<ConfigCollections>
   settings: Accessor<Record<string, unknown>>
   /** Shortcut labels and editor state for prompt shortcut hints. */
   shortcuts: Accessor<{ bindings: Record<string, string>; selection: boolean }>
   features: Accessor<FeatureFlags>
   loading: Accessor<boolean>
+  loadFailed?: Accessor<boolean>
   isDirty: (scope?: "config") => boolean
   saving: Accessor<boolean>
   saveError: Accessor<SaveError | null>
@@ -114,6 +116,7 @@ export const ConfigProvider: ParentComponent = (props) => {
     speechToText: false,
   })
   const [loading, setLoading] = createSignal(true)
+  const [loadFailed, setLoadFailed] = createSignal(false)
   let expired = false
   const [draft, setDraft] = createSignal<Partial<Config>>({})
   const [globalDraft, setGlobalDraft] = createSignal<Partial<Config>>({})
@@ -217,7 +220,12 @@ export const ConfigProvider: ParentComponent = (props) => {
 
   function receive(message: ExtensionMessage) {
     if (message.type === "settingsSaveResult") return confirmSettings(message)
+    if (message.type === "settingsConfigLoadFailed") {
+      setLoadFailed(true)
+      return
+    }
     if (message.type === "configLoaded" || message.type === "configUpdated") {
+      if (message.bindings) setLoadFailed(false)
       // Skip if a save is in-flight — a stale configLoaded must not overwrite
       // the optimistically-updated state while the write is being confirmed.
       if (message.type === "configLoaded" && submitted()) return
@@ -267,8 +275,15 @@ export const ConfigProvider: ParentComponent = (props) => {
   const unsubscribeExpired = vscode.onMessage((message: ExtensionMessage) => {
     if (message.type !== "configBindingExpired") return
     setBindings({})
+    setLoading(true)
+    if (message.reason === "reconnected") {
+      if (submitted()) {
+        setSubmitted(undefined)
+        setSaveError({ message: "The connection was interrupted. Review the settings and save again if needed." })
+      }
+      return
+    }
     if (message.reason === "project-changed") {
-      setLoading(true)
       setSubmitted(undefined)
       setLocal(undefined)
       expired = isDirty()
@@ -422,6 +437,10 @@ export const ConfigProvider: ParentComponent = (props) => {
     const split = splitConfigByScope(changes)
     const next = deepMerge(split.global as Config, globals)
     const project = deepMerge(split.project as Config, projects)
+    if ((has(next) && !bindings().global?.target.writable) || (has(project) && !bindings().project?.target.writable)) {
+      setSaveError({ message: "The configuration file is not ready or is read-only. Check the connection and try again." })
+      return
+    }
     setSubmitted({ id: requestId, draft: changes, global: globals, project: projects })
     vscode.postMessage({
       type: "updateConfig",
@@ -454,11 +473,13 @@ export const ConfigProvider: ParentComponent = (props) => {
     globalConfig,
     globalDraft,
     projectConfig,
+    configBindings: bindings,
     collections,
     settings,
     shortcuts,
     features,
     loading,
+    loadFailed,
     isDirty,
     saving,
     saveError,

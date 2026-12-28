@@ -12,7 +12,7 @@ export interface AuthContext {
   readonly client: KiloClient | null
   postMessage(msg: unknown): void
   getWorkspaceDirectory(): string
-  disposeGlobal(): Promise<void>
+  refreshProfile(): Promise<void>
   invalidateProviderUsage(): void
   invalidateProviders(): void
   fetchAndSendProviders(): Promise<void>
@@ -64,7 +64,7 @@ export async function handleLogin(ctx: AuthContext, attempt: number, getAttempt:
 
     ctx.invalidateProviderUsage()
     ctx.invalidateProviders()
-    await ctx.disposeGlobal()
+    await ctx.refreshProfile()
 
     // Step 3: Fetch profile and push to webview
     const { data: profile } = await ctx.client.kilo.profile(undefined, { throwOnError: true })
@@ -85,13 +85,12 @@ export async function handleLogout(ctx: AuthContext): Promise<void> {
 
   try {
     console.log("[Dustcode] KiloProvider: 🚪 Logging out...")
-    await ctx.client.auth.remove({ providerID: "kilo" }, { throwOnError: true })
+    await ctx.client.auth.remove({ providerID: "kilo", dispose: false }, { throwOnError: true })
     console.log("[Dustcode] KiloProvider: 🚪 Logged out successfully")
     ctx.postMessage({ type: "profileData", data: null })
 
     ctx.invalidateProviderUsage()
     ctx.invalidateProviders()
-    await ctx.disposeGlobal()
 
     await ctx.fetchAndSendProviders()
   } catch (error) {
@@ -127,7 +126,7 @@ export async function handleSetOrganization(ctx: AuthContext, organizationId: st
 
   ctx.invalidateProviderUsage()
   ctx.invalidateProviders()
-  await ctx.disposeGlobal()
+  await ctx.refreshProfile()
 
   // Org switch succeeded — refresh profile and providers independently (best-effort)
   try {
